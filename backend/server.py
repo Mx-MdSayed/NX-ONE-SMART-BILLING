@@ -260,7 +260,8 @@ async def create_user(data: UserCreate, _=Depends(require_role("admin"))):
         "created_at": now_iso(),
     }
     await db.users.insert_one(u)
-    u.pop("password_hash"); u.pop("_id", None)
+    u.pop("password_hash")
+    u.pop("_id", None)
     return u
 
 @api.delete("/users/{uid}")
