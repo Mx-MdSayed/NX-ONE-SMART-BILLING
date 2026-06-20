@@ -172,6 +172,8 @@ class TransactionIn(BaseModel):
     party_name: str = ""
     items: List[TxItem]
     discount: float = 0
+    discount_type: Literal["amount", "percent"] = "amount"
+    customer_type: Literal["retail", "wholesale"] = "retail"
     payment_mode: str = "cash"  # cash | card | upi | credit
     note: str = ""
 
@@ -185,6 +187,8 @@ class Transaction(BaseModel):
     subtotal: float
     gst_total: float
     discount: float
+    discount_type: Literal["amount", "percent"] = "amount"
+    customer_type: Literal["retail", "wholesale"] = "retail"
     total: float
     payment_mode: str
     note: str = ""
@@ -395,24 +399,31 @@ async def delete_supplier(pid: str, _=Depends(require_role("admin"))):
 # ------------------------------------------------------------------
 # Transactions (Purchases / Sales)
 # ------------------------------------------------------------------
-def calc_totals(items: List[TxItem], discount: float):
+def calc_totals(items: List[TxItem], discount: float, discount_type: str = "amount"):
     subtotal = 0.0
     gst_total = 0.0
     for it in items:
         line = it.qty * it.price - it.discount
         subtotal += line
         gst_total += line * (it.gst_percent / 100)
-    total = subtotal + gst_total - discount
-    return round(subtotal, 2), round(gst_total, 2), round(total, 2)
+    pre_disc = subtotal + gst_total
+    if discount_type == "percent":
+        disc_amount = pre_disc * (discount / 100)
+    else:
+        disc_amount = discount
+    total = pre_disc - disc_amount
+    return round(subtotal, 2), round(gst_total, 2), round(total, 2), round(disc_amount, 2)
 
 async def _create_transaction(kind: str, data: TransactionIn, user: dict, prefix: str):
     items = data.items
-    subtotal, gst_total, total = calc_totals(items, data.discount)
+    subtotal, gst_total, total, disc_amount = calc_totals(items, data.discount, data.discount_type)
     count = await db.transactions.count_documents({"type": kind})
     number = f"{prefix}-{(count + 1):05d}"
     tx = Transaction(
         number=number, type=kind, party_id=data.party_id, party_name=data.party_name,
-        items=items, subtotal=subtotal, gst_total=gst_total, discount=data.discount, total=total,
+        items=items, subtotal=subtotal, gst_total=gst_total,
+        discount=disc_amount, discount_type=data.discount_type,
+        customer_type=data.customer_type, total=total,
         payment_mode=data.payment_mode, note=data.note, created_by=user["name"],
     ).model_dump()
     await db.transactions.insert_one(tx)
@@ -578,9 +589,10 @@ def to_csv(rows: List[dict], cols: List[str]) -> str:
 async def report_sales(_=Depends(require_role("admin", "store_manager"))):
     sales = await db.transactions.find({"type": "sale"}, {"_id": 0}).to_list(5000)
     rows = [{"number": s["number"], "date": s["created_at"][:10], "customer": s["party_name"],
-             "subtotal": s["subtotal"], "gst": s["gst_total"], "total": s["total"],
-             "payment": s["payment_mode"]} for s in sales]
-    return to_csv(rows, ["number", "date", "customer", "subtotal", "gst", "total", "payment"])
+             "customer_type": s.get("customer_type", "retail"),
+             "subtotal": s["subtotal"], "gst": s["gst_total"], "discount": s["discount"],
+             "total": s["total"], "payment": s["payment_mode"]} for s in sales]
+    return to_csv(rows, ["number", "date", "customer", "customer_type", "subtotal", "gst", "discount", "total", "payment"])
 
 @api.get("/reports/purchases", response_class=PlainTextResponse)
 async def report_purchases(_=Depends(require_role("admin", "store_manager"))):

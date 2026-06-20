@@ -38,7 +38,7 @@ export default function Sales() {
         <Table>
           <TableHeader><TableRow className="bg-slate-50/80">
             <TableHead>Invoice</TableHead><TableHead>Date</TableHead><TableHead>Customer</TableHead>
-            <TableHead>Payment</TableHead><TableHead className="text-right">Total</TableHead>
+            <TableHead>Type</TableHead><TableHead>Payment</TableHead><TableHead className="text-right">Total</TableHead>
             <TableHead className="text-right">Actions</TableHead>
           </TableRow></TableHeader>
           <TableBody>
@@ -47,6 +47,7 @@ export default function Sales() {
                 <TableCell className="font-mono text-xs">{s.number}</TableCell>
                 <TableCell className="text-sm">{s.created_at?.slice(0,10)}</TableCell>
                 <TableCell>{s.party_name}</TableCell>
+                <TableCell><Pill tone={s.customer_type === "wholesale" ? "indigo" : "slate"}>{(s.customer_type || "retail").toUpperCase()}</Pill></TableCell>
                 <TableCell><Pill tone={s.payment_mode === "credit" ? "amber" : "emerald"}>{s.payment_mode.toUpperCase()}</Pill></TableCell>
                 <TableCell className="text-right font-semibold text-indigo-700">{formatINR(s.total)}</TableCell>
                 <TableCell className="text-right">

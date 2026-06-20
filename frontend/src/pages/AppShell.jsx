@@ -47,8 +47,8 @@ export default function AppShell() {
               <ReceiptText size={18} className="text-white" />
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-[0.18em] text-slate-400">Bright Mart</div>
-              <div className="text-sm font-semibold text-slate-900 -mt-0.5">Workspace</div>
+              <div className="text-[10px] uppercase tracking-[0.18em] text-slate-400">NX-One</div>
+              <div className="text-sm font-semibold text-slate-900 -mt-0.5">Smart Business</div>
             </div>
           </div>
           <div className="mt-5 relative">
@@ -105,6 +105,9 @@ export default function AppShell() {
             >
               <LogOut size={16} />
             </Button>
+          </div>
+          <div className="mt-2 text-center text-[9px] uppercase tracking-[0.2em] text-slate-400">
+            Powered by <span className="text-indigo-500 font-semibold">NXTron</span>
           </div>
         </div>
       </aside>

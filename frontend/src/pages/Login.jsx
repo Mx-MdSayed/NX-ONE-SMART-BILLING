@@ -58,8 +58,8 @@ export default function Login() {
               <Sparkles className="text-white" size={22} />
             </div>
             <div>
-              <div className="text-xs uppercase tracking-[0.2em] text-slate-500">Bright Mart</div>
-              <div className="text-xl font-semibold text-slate-900">Billing & Inventory</div>
+              <div className="text-xs uppercase tracking-[0.2em] text-slate-500">NX-One</div>
+              <div className="text-xl font-semibold text-slate-900">Smart Business Management</div>
             </div>
           </div>
           <h1 className="text-4xl lg:text-5xl font-semibold tracking-tight text-slate-900 leading-[1.1]">
@@ -90,7 +90,7 @@ export default function Login() {
             <div className="w-11 h-11 rounded-2xl bg-indigo-600 flex items-center justify-center">
               <Sparkles className="text-white" size={20} />
             </div>
-            <div className="text-lg font-semibold">Bright Mart</div>
+            <div className="text-lg font-semibold">NX-One</div>
           </div>
           <h2 className="text-2xl font-semibold tracking-tight">Sign in</h2>
           <p className="text-sm text-slate-500 mt-1">Use your account to access the workspace.</p>
@@ -126,6 +126,12 @@ export default function Login() {
               {loading ? "Signing in..." : "Sign in"}
             </Button>
           </form>
+
+          <div className="mt-6 pt-4 border-t border-slate-100 text-center">
+            <div className="text-[10px] uppercase tracking-[0.2em] text-slate-400">
+              Powered by <span className="text-indigo-600 font-semibold">NXTron Technologies</span>
+            </div>
+          </div>
 
           <div className="md:hidden mt-6 space-y-2">
             {demoUsers.map((u) => (

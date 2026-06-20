@@ -84,6 +84,9 @@ export default function InvoiceView() {
                 <div className="border p-3 rounded">
                   <div className="text-xs uppercase tracking-wider text-slate-500">Bill To</div>
                   <div className="font-semibold mt-1">{tx.party_name}</div>
+                  {tx.customer_type && (
+                    <div className="text-[10px] uppercase tracking-wider text-indigo-600 mt-0.5">{tx.customer_type}</div>
+                  )}
                 </div>
                 <div className="border p-3 rounded">
                   <div className="text-xs uppercase tracking-wider text-slate-500">Payment</div>
@@ -164,6 +167,9 @@ export default function InvoiceView() {
 
           <div className="mt-6 text-center text-xs text-slate-500 border-t pt-3">
             {settings.invoice_footer}
+            <div className="text-[10px] uppercase tracking-[0.18em] text-slate-400 mt-2">
+              Generated with NX-One · Powered by NXTron Technologies
+            </div>
           </div>
         </div>
       </div>

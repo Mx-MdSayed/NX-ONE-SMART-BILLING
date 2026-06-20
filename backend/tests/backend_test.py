@@ -276,3 +276,116 @@ class TestSettingsAndUsers:
         assert len(products) >= 20
         assert len(custs) >= 10
         assert len(sups) >= 5
+
+
+# ---------------- POS ENHANCEMENTS (discount_type, customer_type) ----------------
+class TestPOSEnhancements:
+    """New POS features: discount_type (amount|percent), customer_type (retail|wholesale)"""
+
+    def _build_item(self, product, qty=1):
+        return {"product_id": product["id"], "name": product["name"], "qty": qty,
+                "price": product["selling_price"], "gst_percent": product["gst_percent"], "discount": 0}
+
+    def test_sale_percent_discount_computes_on_subtotal_plus_gst(self, admin):
+        # Build a controlled product: price 100, gst 18 -> line subtotal 100, gst 18, pre_disc 118
+        r = requests.post(f"{API}/products", json={
+            "name": "TEST_POS_PROD", "selling_price": 100, "purchase_price": 50,
+            "gst_percent": 18, "stock": 100
+        }, headers=admin["h"])
+        assert r.status_code == 200
+        p = r.json()
+        try:
+            payload = {
+                "party_name": "Walk-in TEST",
+                "items": [self._build_item(p, qty=1)],
+                "discount": 10,
+                "discount_type": "percent",
+                "customer_type": "retail",
+                "payment_mode": "cash",
+            }
+            sr = requests.post(f"{API}/sales", json=payload, headers=admin["h"])
+            assert sr.status_code == 200, sr.text
+            tx = sr.json()
+            # 10% of 118 = 11.80; total = 118 - 11.80 = 106.20
+            assert tx["subtotal"] == 100
+            assert tx["gst_total"] == 18
+            assert tx["discount"] == 11.80
+            assert tx["total"] == 106.20
+            assert tx["discount_type"] == "percent"
+            assert tx["customer_type"] == "retail"
+
+            # GET persistence verify
+            g = requests.get(f"{API}/sales/{tx['id']}", headers=admin["h"]).json()
+            assert g["discount_type"] == "percent"
+            assert g["discount"] == 11.80
+            assert g["total"] == 106.20
+        finally:
+            requests.delete(f"{API}/products/{p['id']}", headers=admin["h"])
+
+    def test_sale_wholesale_customer_type_persists(self, admin):
+        prods = requests.get(f"{API}/products", headers=admin["h"]).json()
+        p = prods[0]
+        payload = {
+            "party_name": "Wholesale TEST",
+            "items": [self._build_item(p, qty=1)],
+            "discount": 0,
+            "customer_type": "wholesale",
+            "payment_mode": "cash",
+        }
+        r = requests.post(f"{API}/sales", json=payload, headers=admin["h"])
+        assert r.status_code == 200
+        tx = r.json()
+        assert tx["customer_type"] == "wholesale"
+        # default discount_type when omitted
+        assert tx["discount_type"] == "amount"
+        g = requests.get(f"{API}/sales/{tx['id']}", headers=admin["h"]).json()
+        assert g["customer_type"] == "wholesale"
+
+    def test_sale_backward_compatible_defaults(self, admin):
+        """POST /api/sales without discount_type/customer_type still works."""
+        prods = requests.get(f"{API}/products", headers=admin["h"]).json()
+        p = prods[0]
+        payload = {
+            "party_name": "Walk-in TEST BC",
+            "items": [self._build_item(p, qty=1)],
+            "payment_mode": "cash",
+        }
+        r = requests.post(f"{API}/sales", json=payload, headers=admin["h"])
+        assert r.status_code == 200, r.text
+        tx = r.json()
+        assert tx["discount_type"] == "amount"
+        assert tx["customer_type"] == "retail"
+
+    def test_sales_csv_includes_customer_type_and_discount(self, admin):
+        r = requests.get(f"{API}/reports/sales", headers=admin["h"])
+        assert r.status_code == 200
+        header = r.text.split("\n", 1)[0]
+        expected = "number,date,customer,customer_type,subtotal,gst,discount,total,payment"
+        assert header == expected, f"CSV header mismatch: got '{header}'"
+
+    def test_quick_add_customer_by_sales_role_and_use_in_sale(self, sales):
+        """Sales role can quick-add a customer and immediately use it in a sale."""
+        cust_payload = {"name": "TEST_QUICKADD", "phone": "9000000001",
+                        "gst_number": "27ABCDE9999Z1Z5", "address": "Test St"}
+        rc = requests.post(f"{API}/customers", json=cust_payload, headers=sales["h"])
+        assert rc.status_code == 200, rc.text
+        cust = rc.json()
+        assert cust["name"] == "TEST_QUICKADD"
+        cust_id = cust["id"]
+
+        prods = requests.get(f"{API}/products", headers=sales["h"]).json()
+        p = prods[0]
+        sale_payload = {
+            "party_id": cust_id,
+            "party_name": cust["name"],
+            "items": [{"product_id": p["id"], "name": p["name"], "qty": 1,
+                       "price": p["selling_price"], "gst_percent": p["gst_percent"], "discount": 0}],
+            "discount": 0, "discount_type": "amount",
+            "customer_type": "retail",
+            "payment_mode": "cash",
+        }
+        rs = requests.post(f"{API}/sales", json=sale_payload, headers=sales["h"])
+        assert rs.status_code == 200, rs.text
+        tx = rs.json()
+        assert tx["party_id"] == cust_id
+        # cleanup (admin endpoint - skip if forbidden)
