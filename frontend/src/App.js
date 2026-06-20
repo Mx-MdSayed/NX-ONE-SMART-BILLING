@@ -1,56 +1,60 @@
-import { useEffect } from "react";
-import "@/App.css";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
-import axios from "axios";
-import { HOME } from "@/constants/testIds";
+import React from "react";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { AuthProvider, useAuth } from "@/lib/auth";
+import { Toaster } from "@/components/ui/sonner";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
-const API = `${BACKEND_URL}/api`;
+import Login from "@/pages/Login";
+import AppShell from "@/pages/AppShell";
+import Dashboard from "@/pages/Dashboard";
+import Products from "@/pages/Products";
+import Categories from "@/pages/Categories";
+import Customers from "@/pages/Customers";
+import Suppliers from "@/pages/Suppliers";
+import Purchases from "@/pages/Purchases";
+import POS from "@/pages/POS";
+import Sales from "@/pages/Sales";
+import Inventory from "@/pages/Inventory";
+import Accounting from "@/pages/Accounting";
+import Reports from "@/pages/Reports";
+import Settings from "@/pages/Settings";
+import Users from "@/pages/Users";
+import InvoiceView from "@/pages/InvoiceView";
 
-const Home = () => {
-  const helloWorldApi = async () => {
-    try {
-      const response = await axios.get(`${API}/`);
-      console.log(response.data.message);
-    } catch (e) {
-      console.error(e, `errored out requesting / api`);
-    }
-  };
-
-  useEffect(() => {
-    helloWorldApi();
-  }, []);
-
-  return (
-    <div>
-      <header className="App-header">
-        <a
-          data-testid={HOME.emergentLink}
-          className="App-link"
-          href="https://emergent.sh"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <img src="https://avatars.githubusercontent.com/in/1201222?s=120&u=2686cf91179bbafbc7a71bfbc43004cf9ae1acea&v=4" />
-        </a>
-        <p className="mt-5">Building something incredible ~!</p>
-      </header>
-    </div>
-  );
+const RequireAuth = ({ children, roles }) => {
+  const { user } = useAuth();
+  const loc = useLocation();
+  if (!user) return <Navigate to="/login" state={{ from: loc }} replace />;
+  if (roles && !roles.includes(user.role)) return <Navigate to="/" replace />;
+  return children;
 };
 
-function App() {
+const App = () => {
   return (
-    <div className="App">
+    <AuthProvider>
       <BrowserRouter>
         <Routes>
-          <Route path="/" element={<Home />}>
-            <Route index element={<Home />} />
+          <Route path="/login" element={<Login />} />
+          <Route path="/invoice/:id" element={<RequireAuth><InvoiceView /></RequireAuth>} />
+          <Route path="/" element={<RequireAuth><AppShell /></RequireAuth>}>
+            <Route index element={<Dashboard />} />
+            <Route path="products" element={<RequireAuth roles={["admin","store_manager"]}><Products/></RequireAuth>} />
+            <Route path="categories" element={<RequireAuth roles={["admin","store_manager"]}><Categories/></RequireAuth>} />
+            <Route path="customers" element={<Customers/>} />
+            <Route path="suppliers" element={<RequireAuth roles={["admin","store_manager"]}><Suppliers/></RequireAuth>} />
+            <Route path="purchases" element={<RequireAuth roles={["admin","store_manager"]}><Purchases/></RequireAuth>} />
+            <Route path="pos" element={<RequireAuth roles={["admin","sales_person"]}><POS/></RequireAuth>} />
+            <Route path="sales" element={<Sales/>} />
+            <Route path="inventory" element={<RequireAuth roles={["admin","store_manager"]}><Inventory/></RequireAuth>} />
+            <Route path="accounting" element={<RequireAuth roles={["admin"]}><Accounting/></RequireAuth>} />
+            <Route path="reports" element={<RequireAuth roles={["admin","store_manager"]}><Reports/></RequireAuth>} />
+            <Route path="users" element={<RequireAuth roles={["admin"]}><Users/></RequireAuth>} />
+            <Route path="settings" element={<RequireAuth roles={["admin"]}><Settings/></RequireAuth>} />
           </Route>
         </Routes>
+        <Toaster position="top-right" richColors />
       </BrowserRouter>
-    </div>
+    </AuthProvider>
   );
-}
+};
 
 export default App;

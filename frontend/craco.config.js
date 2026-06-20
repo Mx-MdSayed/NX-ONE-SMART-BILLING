@@ -61,6 +61,29 @@ let webpackConfig = {
 };
 
 webpackConfig.devServer = (devServerConfig) => {
+  // Compat shim: react-scripts 5 uses webpack-dev-server v4 API but project has v5 installed.
+  // Bridge known incompatibilities so the dev server boots.
+  const before = devServerConfig.onBeforeSetupMiddleware;
+  const after = devServerConfig.onAfterSetupMiddleware;
+  if (before || after) {
+    delete devServerConfig.onBeforeSetupMiddleware;
+    delete devServerConfig.onAfterSetupMiddleware;
+    const prior = devServerConfig.setupMiddlewares;
+    devServerConfig.setupMiddlewares = (middlewares, devServer) => {
+      if (before) before(devServer);
+      const out = prior ? prior(middlewares, devServer) : middlewares;
+      if (after) after(devServer);
+      return out;
+    };
+  }
+  if ('https' in devServerConfig) {
+    const https = devServerConfig.https;
+    delete devServerConfig.https;
+    if (https) {
+      devServerConfig.server = typeof https === 'object' ? { type: 'https', options: https } : 'https';
+    }
+  }
+
   // Add health check endpoints if enabled
   if (config.enableHealthCheck && setupHealthEndpoints && healthPluginInstance) {
     const originalSetupMiddlewares = devServerConfig.setupMiddlewares;
