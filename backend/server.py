@@ -116,6 +116,7 @@ class Product(BaseModel):
     name: str
     sku: str
     barcode: str = ""
+    hsn_code: str = ""
     category_id: Optional[str] = None
     brand: str = ""
     unit: str = "pcs"
@@ -132,6 +133,7 @@ class ProductIn(BaseModel):
     name: str
     sku: Optional[str] = None
     barcode: str = ""
+    hsn_code: str = ""
     category_id: Optional[str] = None
     brand: str = ""
     unit: str = "pcs"
@@ -217,16 +219,38 @@ class StockAdjustIn(BaseModel):
     reason: str = ""
 
 class Settings(BaseModel):
+    # Company
     company_name: str = "My Business"
+    brand_name: str = ""
     logo_url: str = ""
+    brand_logo_url: str = ""
+    favicon_url: str = ""
     address: str = ""
     gst_number: str = ""
+    pan_number: str = ""
     phone: str = ""
     email: str = ""
-    currency: str = "INR"
-    currency_symbol: str = "₹"
+    website: str = ""
+    # Banking
+    bank_name: str = ""
+    bank_account_holder: str = ""
+    bank_account_number: str = ""
+    ifsc_code: str = ""
+    bank_branch: str = ""
+    # UPI
+    upi_id: str = ""
+    qr_code_url: str = ""
+    # Invoice
+    invoice_prefix: str = "INV"
+    purchase_prefix: str = "PUR"
     invoice_footer: str = "Thank you for your business!"
     invoice_template: Literal["tally", "simple"] = "tally"
+    signature_url: str = ""
+    # Tax
+    default_gst: float = 18
+    currency: str = "INR"
+    currency_symbol: str = "₹"
+    financial_year: str = "2025-26"
 
 class NoteIn(BaseModel):
     title: str
@@ -439,6 +463,10 @@ async def _create_transaction(kind: str, data: TransactionIn, user: dict, prefix
     items = data.items
     subtotal, gst_total, total, disc_amount = calc_totals(items, data.discount, data.discount_type)
     count = await db.transactions.count_documents({"type": kind})
+    # Allow settings to override prefix
+    s = await db.settings.find_one({"id": "default"}, {"_id": 0})
+    if s:
+        prefix = (s.get("invoice_prefix") if kind == "sale" else s.get("purchase_prefix")) or prefix
     number = f"{prefix}-{(count + 1):05d}"
     tx = Transaction(
         number=number, type=kind, party_id=data.party_id, party_name=data.party_name,
@@ -855,6 +883,269 @@ async def profit_loss(
     return {"revenue": round(revenue, 2), "cogs": round(cogs, 2),
             "gross_profit": round(revenue - cogs, 2), "expenses": round(expenses, 2),
             "net_profit": round(revenue - cogs - expenses, 2)}
+
+# ------------------------------------------------------------------
+# CA / GST Reports
+# ------------------------------------------------------------------
+
+def _split_gst(line_taxable: float, gst_percent: float, intra_state: bool = True):
+    gst = line_taxable * (gst_percent / 100)
+    if intra_state:
+        return round(gst / 2, 2), round(gst / 2, 2), 0.0
+    return 0.0, 0.0, round(gst, 2)
+
+async def _gst_sales_rows(fr, to, party_type=None, party_kind="any"):
+    """Build per-invoice rows with GST breakup. party_kind: 'b2b'|'b2c'|'any'."""
+    sales = await _filtered_sales(fr, to, None, None, None, None, None)
+    parties = await db.parties.find({}, {"_id": 0}).to_list(10000)
+    pmap = {p["id"]: p for p in parties}
+    rows = []
+    for s in sales:
+        cust = pmap.get(s.get("party_id"), {}) if s.get("party_id") else {}
+        gstin = cust.get("gst_number", "")
+        if party_kind == "b2b" and not gstin:
+            continue
+        if party_kind == "b2c" and gstin:
+            continue
+        taxable = s["subtotal"]
+        # naive intra-state assumption
+        cgst, sgst, igst = _split_gst(taxable, (s["gst_total"] / taxable * 100) if taxable else 0, intra_state=True)
+        rows.append({
+            "invoice_number": s["number"],
+            "invoice_date": s["created_at"][:10],
+            "customer": s["party_name"],
+            "customer_gstin": gstin,
+            "customer_type": s.get("customer_type", "retail"),
+            "taxable_value": round(taxable, 2),
+            "cgst": cgst, "sgst": sgst, "igst": igst,
+            "total_gst": round(s["gst_total"], 2),
+            "discount": round(s.get("discount", 0), 2),
+            "invoice_total": round(s["total"], 2),
+            "payment": s["payment_mode"],
+            "payment_status": "Paid" if s["payment_mode"] != "credit" else "Pending",
+        })
+    return rows
+
+GST_COLS = ["invoice_number","invoice_date","customer","customer_gstin","customer_type",
+            "taxable_value","cgst","sgst","igst","total_gst","discount","invoice_total","payment","payment_status"]
+
+def _gst_send(rows, cols, name, fmt):
+    if fmt == "json":
+        return {"rows": rows, "cols": cols, "totals": {
+            "count": len(rows),
+            "taxable": round(sum(r.get("taxable_value", 0) for r in rows), 2),
+            "gst": round(sum(r.get("total_gst", 0) for r in rows), 2),
+            "total": round(sum(r.get("invoice_total", r.get("total", 0)) for r in rows), 2),
+        }}
+    if fmt == "xlsx":
+        return _stream(to_xlsx(rows, cols, name[:30]), "xlsx", name)
+    return _stream(to_csv(rows, cols).encode(), "csv", name)
+
+@api.get("/reports/gstr1")
+async def report_gstr1(
+    fr: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None, alias="to"),
+    fmt: str = "csv",
+    _=Depends(require_role("admin")),
+):
+    rows = await _gst_sales_rows(fr, to, party_kind="any")
+    return _gst_send(rows, GST_COLS, "gstr1-sales-register", fmt)
+
+@api.get("/reports/b2b-sales")
+async def report_b2b(
+    fr: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None, alias="to"),
+    fmt: str = "csv",
+    _=Depends(require_role("admin")),
+):
+    rows = await _gst_sales_rows(fr, to, party_kind="b2b")
+    return _gst_send(rows, GST_COLS, "b2b-sales", fmt)
+
+@api.get("/reports/b2c-sales")
+async def report_b2c(
+    fr: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None, alias="to"),
+    fmt: str = "csv",
+    _=Depends(require_role("admin")),
+):
+    rows = await _gst_sales_rows(fr, to, party_kind="b2c")
+    return _gst_send(rows, GST_COLS, "b2c-sales", fmt)
+
+@api.get("/reports/hsn-summary")
+async def report_hsn(
+    fr: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None, alias="to"),
+    fmt: str = "csv",
+    _=Depends(require_role("admin")),
+):
+    sales = await _filtered_sales(fr, to, None, None, None, None, None)
+    prods = await db.products.find({}, {"_id": 0}).to_list(10000)
+    pmap = {p["id"]: p for p in prods}
+    agg = {}
+    for s in sales:
+        for it in s["items"]:
+            p = pmap.get(it["product_id"], {})
+            hsn = p.get("hsn_code") or "—"
+            key = (hsn, p.get("unit", "pcs"), it.get("gst_percent", 0))
+            line = it["qty"] * it["price"] - it["discount"]
+            gst = line * (it.get("gst_percent", 0) / 100)
+            d = agg.setdefault(key, {"hsn_code": hsn, "unit": key[1], "gst_percent": key[2],
+                                     "qty": 0, "taxable": 0, "gst": 0})
+            d["qty"] += it["qty"]
+            d["taxable"] += line
+            d["gst"] += gst
+    rows = [{**v, "qty": round(v["qty"], 2), "taxable": round(v["taxable"], 2),
+             "gst": round(v["gst"], 2), "total": round(v["taxable"] + v["gst"], 2)} for v in agg.values()]
+    cols = ["hsn_code", "unit", "gst_percent", "qty", "taxable", "gst", "total"]
+    return _gst_send(rows, cols, "hsn-summary", fmt)
+
+@api.get("/reports/gst-rate-wise")
+async def report_gst_rate(
+    fr: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None, alias="to"),
+    fmt: str = "csv",
+    _=Depends(require_role("admin")),
+):
+    sales = await _filtered_sales(fr, to, None, None, None, None, None)
+    agg = {}
+    for s in sales:
+        for it in s["items"]:
+            rate = it.get("gst_percent", 0)
+            line = it["qty"] * it["price"] - it["discount"]
+            gst = line * (rate / 100)
+            d = agg.setdefault(rate, {"gst_percent": rate, "taxable": 0, "gst": 0, "qty": 0, "invoices": set()})
+            d["taxable"] += line
+            d["gst"] += gst
+            d["qty"] += it["qty"]
+            d["invoices"].add(s["number"])
+    rows = []
+    for v in sorted(agg.values(), key=lambda x: x["gst_percent"]):
+        rows.append({"gst_percent": v["gst_percent"], "qty": round(v["qty"], 2),
+                     "taxable": round(v["taxable"], 2), "gst": round(v["gst"], 2),
+                     "total": round(v["taxable"] + v["gst"], 2), "invoice_count": len(v["invoices"])})
+    cols = ["gst_percent", "qty", "taxable", "gst", "total", "invoice_count"]
+    return _gst_send(rows, cols, "gst-rate-wise", fmt)
+
+@api.get("/reports/gst-summary")
+async def report_gst_summary(
+    fr: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None, alias="to"),
+    _=Depends(require_role("admin")),
+):
+    sales = await _filtered_sales(fr, to, None, None, None, None, None)
+    purchases = await _filtered_purchases(fr, to, None, None, None, None)
+    taxable_sales = sum(s["subtotal"] for s in sales)
+    gst_sales = sum(s["gst_total"] for s in sales)
+    taxable_purch = sum(p["subtotal"] for p in purchases)
+    gst_purch = sum(p["gst_total"] for p in purchases)
+    return {
+        "sales": {"taxable": round(taxable_sales, 2), "gst": round(gst_sales, 2),
+                  "cgst": round(gst_sales / 2, 2), "sgst": round(gst_sales / 2, 2), "igst": 0,
+                  "count": len(sales)},
+        "purchases": {"taxable": round(taxable_purch, 2), "gst": round(gst_purch, 2),
+                      "cgst": round(gst_purch / 2, 2), "sgst": round(gst_purch / 2, 2), "igst": 0,
+                      "count": len(purchases)},
+        "net_gst_payable": round(gst_sales - gst_purch, 2),
+    }
+
+@api.get("/reports/day-book")
+async def report_daybook(
+    fr: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None, alias="to"),
+    fmt: str = "csv",
+    _=Depends(require_role("admin")),
+):
+    sales = await _filtered_sales(fr, to, None, None, None, None, None)
+    purchases = await _filtered_purchases(fr, to, None, None, None, None)
+    cash = await db.cash_entries.find({}, {"_id": 0}).to_list(10000)
+    cash_r = [c for c in cash if _in_date_range(c["created_at"], fr, to)]
+
+    rows = []
+    for s in sales:
+        rows.append({"date": s["created_at"][:10], "type": "Sale", "reference": s["number"],
+                     "party": s["party_name"], "debit": 0, "credit": s["total"], "mode": s["payment_mode"]})
+    for p in purchases:
+        rows.append({"date": p["created_at"][:10], "type": "Purchase", "reference": p["number"],
+                     "party": p["party_name"], "debit": p["total"], "credit": 0, "mode": p["payment_mode"]})
+    for c in cash_r:
+        rows.append({"date": c["created_at"][:10], "type": c["type"].capitalize(),
+                     "reference": c.get("category", ""), "party": c.get("note", ""),
+                     "debit": c["amount"] if c["type"] == "expense" else 0,
+                     "credit": c["amount"] if c["type"] == "income" else 0, "mode": "cash"})
+    rows.sort(key=lambda r: r["date"])
+    cols = ["date", "type", "reference", "party", "debit", "credit", "mode"]
+    if fmt == "json":
+        return {"rows": rows, "cols": cols, "totals": {
+            "debit": round(sum(r["debit"] for r in rows), 2),
+            "credit": round(sum(r["credit"] for r in rows), 2),
+            "count": len(rows),
+        }}
+    if fmt == "xlsx":
+        return _stream(to_xlsx(rows, cols, "DayBook"), "xlsx", "day-book")
+    return _stream(to_csv(rows, cols).encode(), "csv", "day-book")
+
+@api.get("/reports/outstanding")
+async def report_outstanding(
+    party_type: str = "customer",  # customer | supplier
+    fmt: str = "csv",
+    _=Depends(require_role("admin")),
+):
+    if party_type == "customer":
+        txs = await db.transactions.find({"type": "sale"}, {"_id": 0}).to_list(10000)
+    else:
+        txs = await db.transactions.find({"type": "purchase"}, {"_id": 0}).to_list(10000)
+    parties = await db.parties.find({"type": party_type}, {"_id": 0}).to_list(10000)
+    pmap = {p["id"]: p for p in parties}
+
+    by_party = {}
+    for t in txs:
+        pid = t.get("party_id")
+        if not pid:
+            continue
+        d = by_party.setdefault(pid, {"name": pmap.get(pid, {}).get("name", "Unknown"),
+                                      "phone": pmap.get(pid, {}).get("phone", ""),
+                                      "gst_number": pmap.get(pid, {}).get("gst_number", ""),
+                                      "total_billed": 0, "total_paid": 0})
+        d["total_billed"] += t["total"]
+        if t["payment_mode"] != "credit":
+            d["total_paid"] += t["total"]
+    rows = []
+    for v in by_party.values():
+        outstanding = v["total_billed"] - v["total_paid"]
+        if outstanding <= 0.01:
+            continue
+        rows.append({**v, "total_billed": round(v["total_billed"], 2),
+                     "total_paid": round(v["total_paid"], 2), "outstanding": round(outstanding, 2)})
+    rows.sort(key=lambda r: -r["outstanding"])
+    cols = ["name", "phone", "gst_number", "total_billed", "total_paid", "outstanding"]
+    if fmt == "json":
+        return {"rows": rows, "cols": cols, "totals": {"outstanding": round(sum(r["outstanding"] for r in rows), 2), "count": len(rows)}}
+    if fmt == "xlsx":
+        return _stream(to_xlsx(rows, cols, f"{party_type}-outstanding"), "xlsx", f"{party_type}-outstanding")
+    return _stream(to_csv(rows, cols).encode(), "csv", f"{party_type}-outstanding")
+
+@api.get("/reports/payment-collection")
+async def report_payment_collection(
+    fr: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None, alias="to"),
+    fmt: str = "csv",
+    _=Depends(require_role("admin")),
+):
+    sales = await _filtered_sales(fr, to, None, None, None, None, None)
+    agg = {}
+    for s in sales:
+        m = s["payment_mode"]
+        d = agg.setdefault(m, {"payment_mode": m, "count": 0, "total": 0})
+        d["count"] += 1
+        d["total"] += s["total"]
+    rows = [{"payment_mode": v["payment_mode"].upper(), "count": v["count"], "total": round(v["total"], 2)}
+            for v in agg.values()]
+    cols = ["payment_mode", "count", "total"]
+    if fmt == "json":
+        return {"rows": rows, "cols": cols, "totals": {"total": round(sum(r["total"] for r in rows), 2), "count": sum(r["count"] for r in rows)}}
+    if fmt == "xlsx":
+        return _stream(to_xlsx(rows, cols, "PaymentCollection"), "xlsx", "payment-collection")
+    return _stream(to_csv(rows, cols).encode(), "csv", "payment-collection")
 
 # ------------------------------------------------------------------
 # Notes

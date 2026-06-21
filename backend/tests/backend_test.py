@@ -556,3 +556,254 @@ class TestNotes:
         assert r.status_code == 404
         r2 = requests.delete(f"{API}/notes/does-not-exist", headers=admin["h"])
         assert r2.status_code == 404
+
+
+# ---------------- Iteration 4: Product hsn_code, Settings expansion, CA Reports, Invoice prefix ----------------
+
+# Product hsn_code field
+class TestProductHsnCode:
+    def test_product_create_with_hsn_code_and_get(self, admin):
+        r = requests.post(f"{API}/products",
+                          json={"name": "TEST_HSN_Prod", "hsn_code": "1905",
+                                "purchase_price": 10, "selling_price": 20, "gst_percent": 12},
+                          headers=admin["h"])
+        assert r.status_code == 200, r.text
+        p = r.json()
+        pid = p["id"]
+        assert p["hsn_code"] == "1905"
+        try:
+            # GET list verifies persistence
+            lst = requests.get(f"{API}/products", headers=admin["h"]).json()
+            found = next((x for x in lst if x["id"] == pid), None)
+            assert found is not None
+            assert found["hsn_code"] == "1905"
+        finally:
+            requests.delete(f"{API}/products/{pid}", headers=admin["h"])
+
+    def test_product_hsn_code_optional_default_empty(self, admin):
+        r = requests.post(f"{API}/products",
+                          json={"name": "TEST_NoHSN", "purchase_price": 5, "selling_price": 9},
+                          headers=admin["h"])
+        assert r.status_code == 200
+        p = r.json()
+        try:
+            assert p["hsn_code"] == ""
+        finally:
+            requests.delete(f"{API}/products/{p['id']}", headers=admin["h"])
+
+
+# Settings expansion: brand/banking/upi/pan/etc
+class TestSettingsExpanded:
+    def test_settings_put_expanded_payload_persists(self, admin):
+        # GET current then expanded PUT
+        original = requests.get(f"{API}/settings", headers=admin["h"]).json()
+        payload = {
+            **{k: v for k, v in original.items() if k != "id"},
+            "company_name": original.get("company_name", "Bright Mart Pvt Ltd"),
+            "brand_name": "NX",
+            "logo_url": "https://example.com/logo.png",
+            "brand_logo_url": "https://example.com/brand.png",
+            "favicon_url": "https://example.com/fav.ico",
+            "pan_number": "ABCDE1234F",
+            "website": "https://nxone.com",
+            "bank_name": "HDFC Bank",
+            "bank_account_holder": "Bright Mart",
+            "bank_account_number": "1234567890",
+            "ifsc_code": "HDFC0001234",
+            "bank_branch": "Mumbai Main",
+            "upi_id": "brightmart@upi",
+            "qr_code_url": "https://example.com/qr.png",
+            "invoice_prefix": "INV",
+            "purchase_prefix": "PUR",
+            "signature_url": "https://example.com/sig.png",
+            "default_gst": 18,
+            "financial_year": "2025-26",
+        }
+        try:
+            r = requests.put(f"{API}/settings", json=payload, headers=admin["h"])
+            assert r.status_code == 200, r.text
+            g = requests.get(f"{API}/settings", headers=admin["h"]).json()
+            # Verify all the new fields round-trip
+            assert g["brand_name"] == "NX"
+            assert g["pan_number"] == "ABCDE1234F"
+            assert g["website"] == "https://nxone.com"
+            assert g["bank_name"] == "HDFC Bank"
+            assert g["bank_account_holder"] == "Bright Mart"
+            assert g["bank_account_number"] == "1234567890"
+            assert g["ifsc_code"] == "HDFC0001234"
+            assert g["bank_branch"] == "Mumbai Main"
+            assert g["upi_id"] == "brightmart@upi"
+            assert g["qr_code_url"] == "https://example.com/qr.png"
+            assert g["invoice_prefix"] == "INV"
+            assert g["purchase_prefix"] == "PUR"
+            assert g["signature_url"] == "https://example.com/sig.png"
+            assert g["financial_year"] == "2025-26"
+        finally:
+            # Restore originals (best effort)
+            restore = {k: v for k, v in original.items() if k != "id"}
+            requests.put(f"{API}/settings", json=restore, headers=admin["h"])
+
+    def test_settings_invoice_prefix_applied_to_new_sale(self, admin):
+        original = requests.get(f"{API}/settings", headers=admin["h"]).json()
+        base = {k: v for k, v in original.items() if k != "id"}
+        try:
+            # Set NXI prefix
+            payload = {**base, "invoice_prefix": "NXI"}
+            r = requests.put(f"{API}/settings", json=payload, headers=admin["h"])
+            assert r.status_code == 200
+            # Create a quick sale
+            prods = requests.get(f"{API}/products", headers=admin["h"]).json()
+            assert prods, "Need a product to test sale"
+            p = prods[0]
+            sale = {
+                "party_name": "TEST_PrefixCustomer",
+                "items": [{"product_id": p["id"], "name": p["name"], "qty": 1,
+                           "price": p["selling_price"], "gst_percent": p["gst_percent"]}],
+                "payment_mode": "cash",
+            }
+            sr = requests.post(f"{API}/sales", json=sale, headers=admin["h"])
+            assert sr.status_code == 200, sr.text
+            number = sr.json()["number"]
+            assert number.startswith("NXI-"), f"expected NXI- prefix, got {number}"
+            # Cleanup the test sale (admin can delete)
+            requests.delete(f"{API}/sales/{sr.json()['id']}", headers=admin["h"])
+        finally:
+            # Restore prefix to INV
+            requests.put(f"{API}/settings", json={**base, "invoice_prefix": "INV"}, headers=admin["h"])
+            after = requests.get(f"{API}/settings", headers=admin["h"]).json()
+            assert after["invoice_prefix"] == "INV"
+
+
+# CA / GST Reports
+GST_EXPECTED_COLS = ["invoice_number", "invoice_date", "customer", "customer_gstin", "customer_type",
+                     "taxable_value", "cgst", "sgst", "igst", "total_gst", "discount",
+                     "invoice_total", "payment", "payment_status"]
+
+
+class TestCAReports:
+    def test_gstr1_json_shape_and_totals(self, admin):
+        r = requests.get(f"{API}/reports/gstr1?fmt=json", headers=admin["h"])
+        assert r.status_code == 200, r.text
+        j = r.json()
+        assert "rows" in j and "cols" in j and "totals" in j
+        assert j["cols"] == GST_EXPECTED_COLS
+        assert {"taxable", "gst", "total", "count"}.issubset(j["totals"].keys())
+        if j["rows"]:
+            row = j["rows"][0]
+            for c in GST_EXPECTED_COLS:
+                assert c in row
+
+    def test_gstr1_xlsx_content_type(self, admin):
+        r = requests.get(f"{API}/reports/gstr1?fmt=xlsx", headers=admin["h"])
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+        assert r.content[:2] == b"PK"  # zip/xlsx magic
+
+    def test_gstr1_denied_for_non_admin(self, store, sales):
+        r1 = requests.get(f"{API}/reports/gstr1?fmt=json", headers=store["h"])
+        r2 = requests.get(f"{API}/reports/gstr1?fmt=json", headers=sales["h"])
+        assert r1.status_code == 403
+        assert r2.status_code == 403
+
+    def test_b2b_sales_only_customers_with_gstin(self, admin):
+        r = requests.get(f"{API}/reports/b2b-sales?fmt=json", headers=admin["h"])
+        assert r.status_code == 200
+        for row in r.json()["rows"]:
+            assert row["customer_gstin"], f"b2b row missing gstin: {row}"
+
+    def test_b2c_sales_only_no_gstin(self, admin):
+        r = requests.get(f"{API}/reports/b2c-sales?fmt=json", headers=admin["h"])
+        assert r.status_code == 200
+        for row in r.json()["rows"]:
+            assert row["customer_gstin"] == "", f"b2c row has gstin: {row}"
+
+    def test_b2b_b2c_denied_for_non_admin(self, sales):
+        assert requests.get(f"{API}/reports/b2b-sales?fmt=json", headers=sales["h"]).status_code == 403
+        assert requests.get(f"{API}/reports/b2c-sales?fmt=json", headers=sales["h"]).status_code == 403
+
+    def test_hsn_summary_groups_by_hsn(self, admin):
+        r = requests.get(f"{API}/reports/hsn-summary?fmt=json", headers=admin["h"])
+        assert r.status_code == 200
+        j = r.json()
+        assert j["cols"] == ["hsn_code", "unit", "gst_percent", "qty", "taxable", "gst", "total"]
+        for row in j["rows"]:
+            assert "hsn_code" in row and "unit" in row and "gst_percent" in row
+
+    def test_gst_rate_wise_groups_by_rate(self, admin):
+        r = requests.get(f"{API}/reports/gst-rate-wise?fmt=json", headers=admin["h"])
+        assert r.status_code == 200
+        j = r.json()
+        assert j["cols"] == ["gst_percent", "qty", "taxable", "gst", "total", "invoice_count"]
+        # Rates should be unique
+        rates = [row["gst_percent"] for row in j["rows"]]
+        assert len(rates) == len(set(rates))
+
+    def test_gst_summary_shape(self, admin):
+        r = requests.get(f"{API}/reports/gst-summary", headers=admin["h"])
+        assert r.status_code == 200
+        j = r.json()
+        assert {"sales", "purchases", "net_gst_payable"}.issubset(j.keys())
+        for k in ("taxable", "gst", "cgst", "sgst", "igst", "count"):
+            assert k in j["sales"], f"missing {k} in sales"
+            assert k in j["purchases"], f"missing {k} in purchases"
+
+    def test_gst_summary_denied_for_non_admin(self, store):
+        r = requests.get(f"{API}/reports/gst-summary", headers=store["h"])
+        assert r.status_code == 403
+
+    def test_day_book_combines_sales_purchases_cash(self, admin):
+        r = requests.get(f"{API}/reports/day-book?fmt=json", headers=admin["h"])
+        assert r.status_code == 200
+        j = r.json()
+        assert j["cols"] == ["date", "type", "reference", "party", "debit", "credit", "mode"]
+        types = {row["type"] for row in j["rows"]}
+        # Expect at least some mix (seeded data has sales + purchases + cash)
+        assert types  # not empty
+        assert {"debit", "credit", "count"}.issubset(j["totals"].keys())
+
+    def test_day_book_xlsx(self, admin):
+        r = requests.get(f"{API}/reports/day-book?fmt=xlsx", headers=admin["h"])
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
+    def test_outstanding_customer(self, admin):
+        r = requests.get(f"{API}/reports/outstanding?party_type=customer&fmt=json", headers=admin["h"])
+        assert r.status_code == 200
+        j = r.json()
+        assert j["cols"] == ["name", "phone", "gst_number", "total_billed", "total_paid", "outstanding"]
+        for row in j["rows"]:
+            assert row["outstanding"] > 0  # only non-zero
+
+    def test_outstanding_supplier(self, admin):
+        r = requests.get(f"{API}/reports/outstanding?party_type=supplier&fmt=json", headers=admin["h"])
+        assert r.status_code == 200
+        j = r.json()
+        for row in j["rows"]:
+            assert row["outstanding"] > 0
+
+    def test_outstanding_denied_for_non_admin(self, sales):
+        r = requests.get(f"{API}/reports/outstanding?party_type=customer&fmt=json", headers=sales["h"])
+        assert r.status_code == 403
+
+    def test_payment_collection_groups_by_mode(self, admin):
+        r = requests.get(f"{API}/reports/payment-collection?fmt=json", headers=admin["h"])
+        assert r.status_code == 200
+        j = r.json()
+        assert j["cols"] == ["payment_mode", "count", "total"]
+        modes = [row["payment_mode"] for row in j["rows"]]
+        assert len(modes) == len(set(modes))
+
+    def test_payment_collection_xlsx(self, admin):
+        r = requests.get(f"{API}/reports/payment-collection?fmt=xlsx", headers=admin["h"])
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
+    def test_payment_collection_denied_for_non_admin(self, store):
+        r = requests.get(f"{API}/reports/payment-collection?fmt=json", headers=store["h"])
+        assert r.status_code == 403

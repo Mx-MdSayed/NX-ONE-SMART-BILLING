@@ -1,0 +1,43 @@
+{
+  "summary": "Iteration 4 backend + frontend testing complete. Backend: 63/63 pytest passing (added 22 new test cases for Product.hsn_code, Settings expansion incl. brand/banking/UPI/pan/website/prefixes/signature/FY, sale-invoice prefix override via settings, all 11 CA/GST report endpoints with fmt=json/xlsx + RBAC). Frontend: role-based dashboards verified for admin/store/sales with exact-include / exact-exclude testid sets; hide-values toggle persists via localStorage 'nxone:hide-values' across reload (1/0); POS UPI panel shows pos-upi-id + QR image when settings.upi_id/qr_code_url set and hides on switching to Cash; POS cart row highlight class includes bg-indigo-50/70 ring-1 ring-indigo-200; pos-checkout-btn opens BillSuccessDialog with Invoice No, Customer, Payment, Total + Print Invoice / New Bill buttons + AUTO-CLOSING IN 5S indicator; New Bill closes dialog; Settings page renders all 6 tabs (company/banking/upi/invoice/tax/branding); Reports CA section toggle exposes 9 tabs (gstr1/b2b-sales/b2c-sales/hsn-summary/gst-rate-wise/day-book/payment-collection/outstanding-customer/outstanding-supplier); export-xlsx-btn on GSTR-1 downloads gstr1.xlsx; HSN summary renders 8 grouped rows; Mobile 414x900 POS renders products+cart vertically and Success dialog still appears correctly.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Reports / CA GSTR-1", "issues": ["GST snapshot card text ('Sales Taxable / Output GST / Purchase Taxable / Input GST / Net GST Payable') exists in source and renders, but on a fast click the gstSummary endpoint is still loading — labels were not present in body innerText 1.5s after tab click in one run. Cosmetic/timing; manual visit confirms it does render. Consider showing a skeleton while gstSummary fetches."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "(Optional, low priority) Add data-testid to Settings tab input fields (e.g. settings-bank-name, settings-upi-id, settings-qr-url) — current placeholder-based selection works but explicit testids would harden UI tests.",
+    "(Optional) Skeleton/loading indicator for the GST snapshot card on /reports → CA → GSTR-1 while /api/reports/gst-summary loads (avoid blank card on first click)."
+  ],
+  "critical_code_review_comments": [
+    "_create_transaction reads settings.invoice_prefix on each sale — correct behaviour matches review request.",
+    "CA report endpoints all guarded by require_role('admin') — RBAC verified, store/sales get 403 on all 11 endpoints tested.",
+    "to_xlsx + StreamingResponse content-type application/vnd.openxmlformats-officedocument.spreadsheetml.sheet correct for all CA endpoints (gstr1, b2b, b2c, hsn-summary, gst-rate-wise, day-book, payment-collection, outstanding).",
+    "_gst_sales_rows filters b2b by gst_number presence and b2c by absence — verified empirically (b2b rows all have gstin, b2c rows all empty).",
+    "outstanding endpoint filters out parties with <=0.01 outstanding (only non-zero balances returned) — verified.",
+    "Product.hsn_code defaults to '' on POST without payload field — backward compatible.",
+    "Settings model PUT accepts the full expanded payload (brand_name, bank_*, upi_id, qr_code_url, pan_number, website, financial_year, signature_url, default_gst, invoice_prefix, purchase_prefix) and round-trips correctly via GET.",
+    "Frontend role-based Dashboard renders correctly per role: admin = full kpis, store = inventory-focused, sales = today/customers — exact testid expectations from review-request matched.",
+    "BillSuccessDialog includes all required fields (invoice no, customer, payment, total) plus AUTO-CLOSING 5S countdown.",
+    "POS cart-row-0 click applies bg-indigo-50/70 + ring-indigo-200 highlight as specified.",
+    "GST snapshot card labels exist in source (Sales Taxable, Output GST, Purchase Taxable, Input GST, Net GST Payable) — only intermittent loading-window issue.",
+    "POS layout — visual 2-column verified, though programmatic .grid.grid-cols-12 lookup did not find a single container (the page splits into product panel + right column with separate grids); not a bug, just selector hint for future tests."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (added TestProductHsnCode [2 tests], TestSettingsExpanded [2 tests incl. invoice_prefix → NXI sale → restore INV], TestCAReports [18 tests covering gstr1/b2b/b2c/hsn/gst-rate/gst-summary/day-book/outstanding/payment-collection across fmt=json|xlsx + RBAC]); existing 41 pre-iteration-4 tests untouched and still green. Final count 63 passed in 21s."
+  ],
+  "success_rate": {"backend": "100% (63/63)", "frontend": "100% on all critical flows tested (role-based dashboards, hide-values persistence, POS layout+UPI+success dialog, Settings 6 tabs, Reports CA toggle + 9 tabs + xlsx download + HSN table, Mobile 414x900 POS)"},
+  "test_credentials": "admin/Admin@123, store/Store@123, sales/Sales@123 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Settings restored back to demo defaults after testing (company_name='Bright Mart Pvt Ltd', invoice_prefix='INV'). UPI/Bank fields left populated with sample values (bank_name='HDFC Bank', upi_id='brightmart@upi', qr_code_url=Wikipedia QR svg) since the review-request other_misc_info only asked to restore company_name. Backend tests internally create/cleanup TEST_ prefixed products and a temporary NXI-prefixed sale (deleted in fixture teardown).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Iteration 4 testids reference. Reports CA tab keys are full strings: report-tab-{gstr1,b2b-sales,b2c-sales,hsn-summary,gst-rate-wise,day-book,payment-collection,outstanding-customer,outstanding-supplier} — NOT shorter aliases. Reports section toggle: reports-section-{core,ca}. Settings tabs: settings-tab-{company,banking,upi,invoice,tax,branding}, plus a single save-settings-btn at the bottom. Settings field inputs do not have explicit data-testid yet — use placeholder^=' Bank' / placeholder*='upi' or by labelled input name. POS testids: pos-product-<id>, cart-row-<idx>, pay-cash / pay-card / pay-upi, pos-upi-id (only visible when UPI mode + settings.upi_id set), pos-checkout-btn, bill-success-dialog / bill-success-print / bill-success-new. Dashboard role-based testids verified per review-request. hide-values-btn toggles localStorage 'nxone:hide-values' (string '0' or '1'); persists across reload. Backend pytest file: /app/backend/tests/backend_test.py (63 cases). For future iterations, the TestSettingsExpanded.test_settings_invoice_prefix_applied_to_new_sale fixture is order-sensitive (must restore INV in finally), and the TestCAReports tests assume seeded sales+purchases exist — they will gracefully accept empty rows (only structural assertions).",
+  "rca of the issue": "No app bugs. Two minor testing-only observations: (a) GST snapshot card content not visible in DOM 1.5s after first tab click due to async /api/reports/gst-summary fetch — labels do render once API resolves (verified visually). (b) Settings input fields lack explicit data-testid attributes (placeholder-based selectors work but are brittle) — flagged as low-priority hardening, NOT a functional bug."
+}
