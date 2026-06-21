@@ -4,6 +4,7 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
 import os
+import io
 import uuid
 import logging
 import random
@@ -12,10 +13,11 @@ from typing import List, Optional, Literal
 
 import bcrypt
 import jwt
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request
-from fastapi.responses import PlainTextResponse
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Query
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from openpyxl import Workbook
 from pydantic import BaseModel, Field
 
 # ------------------------------------------------------------------
@@ -225,6 +227,25 @@ class Settings(BaseModel):
     currency_symbol: str = "₹"
     invoice_footer: str = "Thank you for your business!"
     invoice_template: Literal["tally", "simple"] = "tally"
+
+class NoteIn(BaseModel):
+    title: str
+    body: str = ""
+    priority: Literal["low", "medium", "high"] = "medium"
+    status: Literal["pending", "completed"] = "pending"
+    pinned: bool = False
+
+class Note(BaseModel):
+    id: str = Field(default_factory=new_id)
+    title: str
+    body: str = ""
+    priority: Literal["low", "medium", "high"] = "medium"
+    status: Literal["pending", "completed"] = "pending"
+    pinned: bool = False
+    created_by_id: str
+    created_by_name: str
+    created_at: str = Field(default_factory=now_iso)
+    updated_at: str = Field(default_factory=now_iso)
 
 # ------------------------------------------------------------------
 # Auth
@@ -507,56 +528,113 @@ def parse_iso(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 @api.get("/dashboard")
-async def dashboard(_=Depends(get_current_user)):
+async def dashboard(
+    from_date: Optional[str] = Query(None, alias="from"),
+    to_date: Optional[str] = Query(None, alias="to"),
+    _=Depends(get_current_user),
+):
     now = datetime.now(timezone.utc)
     today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
     month_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
 
-    sales = await db.transactions.find({"type": "sale"}, {"_id": 0}).to_list(5000)
-    purchases = await db.transactions.find({"type": "purchase"}, {"_id": 0}).to_list(5000)
-    products = await db.products.find({}, {"_id": 0}).to_list(5000)
-    cash = await db.cash_entries.find({}, {"_id": 0}).to_list(5000)
+    # parse range (defaults: last 30 days)
+    def _parse_date(s: str, end: bool = False) -> Optional[datetime]:
+        try:
+            d = datetime.fromisoformat(s)
+            if d.tzinfo is None:
+                d = d.replace(tzinfo=timezone.utc)
+            if end:
+                d = d.replace(hour=23, minute=59, second=59, microsecond=999000)
+            return d
+        except Exception:
+            return None
 
+    range_from = _parse_date(from_date) if from_date else (today_start - timedelta(days=29))
+    range_to = _parse_date(to_date, end=True) if to_date else (today_start + timedelta(days=1) - timedelta(microseconds=1))
+    if range_from is None:
+        range_from = today_start - timedelta(days=29)
+    if range_to is None:
+        range_to = today_start + timedelta(days=1) - timedelta(microseconds=1)
+
+    sales = await db.transactions.find({"type": "sale"}, {"_id": 0}).to_list(10000)
+    purchases = await db.transactions.find({"type": "purchase"}, {"_id": 0}).to_list(10000)
+    products = await db.products.find({}, {"_id": 0}).to_list(10000)
+    cash = await db.cash_entries.find({}, {"_id": 0}).to_list(10000)
+
+    def in_range(iso: str) -> bool:
+        d = parse_iso(iso)
+        return range_from <= d <= range_to
+
+    sales_r = [s for s in sales if in_range(s["created_at"])]
+    purchases_r = [p for p in purchases if in_range(p["created_at"])]
+    cash_r = [c for c in cash if in_range(c["created_at"])]
+
+    range_sales_total = sum(s["total"] for s in sales_r)
+    range_purchase_total = sum(p["total"] for p in purchases_r)
     today_sales = sum(s["total"] for s in sales if parse_iso(s["created_at"]) >= today_start)
     today_purchase = sum(p["total"] for p in purchases if parse_iso(p["created_at"]) >= today_start)
     monthly_revenue = sum(s["total"] for s in sales if parse_iso(s["created_at"]) >= month_start)
 
-    # profit (selling - cost) for today
-    today_profit = 0.0
     pmap = {p["id"]: p for p in products}
+
+    # range P&L
+    range_cogs = 0.0
+    range_revenue = 0.0
+    today_profit = 0.0
+    for s in sales_r:
+        for it in s["items"]:
+            pp = pmap.get(it["product_id"], {}).get("purchase_price", 0)
+            range_cogs += pp * it["qty"]
+            range_revenue += (it["price"] * it["qty"]) - it["discount"]
     for s in sales:
         if parse_iso(s["created_at"]) >= today_start:
             for it in s["items"]:
                 pp = pmap.get(it["product_id"], {}).get("purchase_price", 0)
                 today_profit += (it["price"] - pp) * it["qty"] - it["discount"]
+    range_expenses = sum(c["amount"] for c in cash_r if c["type"] == "expense")
+    range_income = sum(c["amount"] for c in cash_r if c["type"] == "income")
+    range_net = (range_revenue - range_cogs) + (range_income - range_expenses) - sum(s.get("discount", 0) for s in sales_r)
+    profit = max(range_net, 0)
+    loss = abs(min(range_net, 0))
 
     cash_balance = sum(c["amount"] for c in cash if c["type"] == "income") - sum(c["amount"] for c in cash if c["type"] == "expense")
     inventory_value = sum(p["stock"] * p["purchase_price"] for p in products)
     low_stock = [p for p in products if 0 < p["stock"] <= p["min_stock"]]
     out_of_stock = [p for p in products if p["stock"] <= 0]
 
-    # Sales trend last 14 days
+    # Trend within the range (clamp to 60 days bucket)
+    span_days = max(1, (range_to.date() - range_from.date()).days + 1)
+    span_days = min(span_days, 60)
     trend = []
-    for i in range(13, -1, -1):
-        d = today_start - timedelta(days=i)
+    end_day = datetime(range_to.year, range_to.month, range_to.day, tzinfo=timezone.utc)
+    for i in range(span_days - 1, -1, -1):
+        d = end_day - timedelta(days=i)
         d_end = d + timedelta(days=1)
         day_sales = sum(s["total"] for s in sales if d <= parse_iso(s["created_at"]) < d_end)
         day_purch = sum(p["total"] for p in purchases if d <= parse_iso(p["created_at"]) < d_end)
         trend.append({"date": d.strftime("%d %b"), "sales": round(day_sales, 2), "purchase": round(day_purch, 2)})
 
-    # Top selling products (by qty)
+    # Fast/Top/Slow movers within range
     qty_map = {}
-    for s in sales:
+    for s in sales_r:
         for it in s["items"]:
             qty_map[it["product_id"]] = qty_map.get(it["product_id"], 0) + it["qty"]
     top = sorted(qty_map.items(), key=lambda x: -x[1])[:5]
     top_products = [{"name": pmap.get(pid, {}).get("name", "Unknown"), "qty": q} for pid, q in top]
+    fast_moving = [{"name": pmap.get(pid, {}).get("name", "Unknown"), "per_day": round(q / span_days, 2), "qty": q}
+                   for pid, q in sorted(qty_map.items(), key=lambda x: -x[1])[:5]]
+    slow_moving = [{"name": pmap.get(pid, {}).get("name", "Unknown"), "qty": q}
+                   for pid, q in sorted(qty_map.items(), key=lambda x: x[1])[:5]]
 
-    # Dead stock (no sales)
     sold_ids = set(qty_map.keys())
     dead = [{"name": p["name"], "stock": p["stock"]} for p in products if p["id"] not in sold_ids][:5]
 
     return {
+        "range": {"from": range_from.date().isoformat(), "to": range_to.date().isoformat(), "days": span_days},
+        "range_sales": round(range_sales_total, 2),
+        "range_purchase": round(range_purchase_total, 2),
+        "range_profit": round(profit, 2),
+        "range_loss": round(loss, 2),
         "today_sales": round(today_sales, 2),
         "today_purchase": round(today_purchase, 2),
         "today_profit": round(today_profit, 2),
@@ -571,13 +649,15 @@ async def dashboard(_=Depends(get_current_user)):
         "low_stock_items": low_stock[:5],
         "trend": trend,
         "top_products": top_products,
+        "fast_moving": fast_moving,
+        "slow_moving": slow_moving,
         "dead_stock": dead,
-        "recent_sales": sorted(sales, key=lambda x: x["created_at"], reverse=True)[:5],
-        "recent_purchases": sorted(purchases, key=lambda x: x["created_at"], reverse=True)[:5],
+        "recent_sales": sorted(sales_r, key=lambda x: x["created_at"], reverse=True)[:5],
+        "recent_purchases": sorted(purchases_r, key=lambda x: x["created_at"], reverse=True)[:5],
     }
 
 # ------------------------------------------------------------------
-# Reports (CSV exports)
+# Reports (CSV / Excel exports with filters)
 # ------------------------------------------------------------------
 def to_csv(rows: List[dict], cols: List[str]) -> str:
     out = [",".join(cols)]
@@ -585,44 +665,239 @@ def to_csv(rows: List[dict], cols: List[str]) -> str:
         out.append(",".join(str(r.get(c, "")).replace(",", " ") for c in cols))
     return "\n".join(out)
 
-@api.get("/reports/sales", response_class=PlainTextResponse)
-async def report_sales(_=Depends(require_role("admin", "store_manager"))):
-    sales = await db.transactions.find({"type": "sale"}, {"_id": 0}).to_list(5000)
-    rows = [{"number": s["number"], "date": s["created_at"][:10], "customer": s["party_name"],
-             "customer_type": s.get("customer_type", "retail"),
-             "subtotal": s["subtotal"], "gst": s["gst_total"], "discount": s["discount"],
-             "total": s["total"], "payment": s["payment_mode"]} for s in sales]
-    return to_csv(rows, ["number", "date", "customer", "customer_type", "subtotal", "gst", "discount", "total", "payment"])
+def to_xlsx(rows: List[dict], cols: List[str], sheet_name: str = "Report") -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = sheet_name[:30]
+    ws.append([c.replace("_", " ").title() for c in cols])
+    for r in rows:
+        ws.append([r.get(c, "") for c in cols])
+    for i, col in enumerate(cols, start=1):
+        max_len = max((len(str(r.get(col, ""))) for r in rows), default=0)
+        ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = max(12, min(max_len + 2, 30))
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf.read()
 
-@api.get("/reports/purchases", response_class=PlainTextResponse)
-async def report_purchases(_=Depends(require_role("admin", "store_manager"))):
-    rows = await db.transactions.find({"type": "purchase"}, {"_id": 0}).to_list(5000)
-    rows = [{"number": s["number"], "date": s["created_at"][:10], "supplier": s["party_name"],
-             "subtotal": s["subtotal"], "gst": s["gst_total"], "total": s["total"]} for s in rows]
-    return to_csv(rows, ["number", "date", "supplier", "subtotal", "gst", "total"])
+def _in_date_range(iso: str, fr: Optional[str], to: Optional[str]) -> bool:
+    d = parse_iso(iso)
+    if fr:
+        fr_d = datetime.fromisoformat(fr)
+        if fr_d.tzinfo is None:
+            fr_d = fr_d.replace(tzinfo=timezone.utc)
+        if d < fr_d:
+            return False
+    if to:
+        to_d = datetime.fromisoformat(to).replace(hour=23, minute=59, second=59)
+        if to_d.tzinfo is None:
+            to_d = to_d.replace(tzinfo=timezone.utc)
+        if d > to_d:
+            return False
+    return True
 
-@api.get("/reports/inventory", response_class=PlainTextResponse)
-async def report_inventory(_=Depends(require_role("admin", "store_manager"))):
-    rows = await db.products.find({}, {"_id": 0}).to_list(5000)
-    rows = [{"sku": p["sku"], "name": p["name"], "stock": p["stock"],
-             "purchase_price": p["purchase_price"], "selling_price": p["selling_price"],
-             "value": round(p["stock"] * p["purchase_price"], 2)} for p in rows]
-    return to_csv(rows, ["sku", "name", "stock", "purchase_price", "selling_price", "value"])
+def _stream(data: bytes, fmt: str, name: str):
+    if fmt == "xlsx":
+        return StreamingResponse(
+            io.BytesIO(data),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'},
+        )
+    # csv (default)
+    return PlainTextResponse(data.decode() if isinstance(data, bytes) else data, headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
+
+async def _filtered_sales(
+    fr: Optional[str], to: Optional[str], customer_id: Optional[str],
+    payment_mode: Optional[str], user_name: Optional[str], product_id: Optional[str],
+    category_id: Optional[str],
+):
+    sales = await db.transactions.find({"type": "sale"}, {"_id": 0}).to_list(10000)
+    products = await db.products.find({}, {"_id": 0}).to_list(10000)
+    pmap = {p["id"]: p for p in products}
+
+    def keep(s):
+        if not _in_date_range(s["created_at"], fr, to):
+            return False
+        if customer_id and s.get("party_id") != customer_id:
+            return False
+        if payment_mode and s.get("payment_mode") != payment_mode:
+            return False
+        if user_name and s.get("created_by") != user_name:
+            return False
+        if product_id and not any(it["product_id"] == product_id for it in s["items"]):
+            return False
+        if category_id and not any(pmap.get(it["product_id"], {}).get("category_id") == category_id for it in s["items"]):
+            return False
+        return True
+    return [s for s in sales if keep(s)]
+
+async def _filtered_purchases(
+    fr: Optional[str], to: Optional[str], supplier_id: Optional[str],
+    payment_mode: Optional[str], product_id: Optional[str], category_id: Optional[str],
+):
+    purchases = await db.transactions.find({"type": "purchase"}, {"_id": 0}).to_list(10000)
+    products = await db.products.find({}, {"_id": 0}).to_list(10000)
+    pmap = {p["id"]: p for p in products}
+
+    def keep(p):
+        if not _in_date_range(p["created_at"], fr, to):
+            return False
+        if supplier_id and p.get("party_id") != supplier_id:
+            return False
+        if payment_mode and p.get("payment_mode") != payment_mode:
+            return False
+        if product_id and not any(it["product_id"] == product_id for it in p["items"]):
+            return False
+        if category_id and not any(pmap.get(it["product_id"], {}).get("category_id") == category_id for it in p["items"]):
+            return False
+        return True
+    return [p for p in purchases if keep(p)]
+
+@api.get("/reports/sales")
+async def report_sales(
+    fr: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None, alias="to"),
+    customer_id: Optional[str] = None,
+    payment_mode: Optional[str] = None,
+    user_name: Optional[str] = Query(None, alias="user"),
+    product_id: Optional[str] = None,
+    category_id: Optional[str] = None,
+    fmt: str = "csv",
+    _=Depends(require_role("admin", "store_manager")),
+):
+    sales = await _filtered_sales(fr, to, customer_id, payment_mode, user_name, product_id, category_id)
+    rows = [{
+        "number": s["number"], "date": s["created_at"][:10], "customer": s["party_name"],
+        "customer_type": s.get("customer_type", "retail"),
+        "subtotal": s["subtotal"], "gst": s["gst_total"], "discount": s["discount"],
+        "total": s["total"], "payment": s["payment_mode"], "user": s.get("created_by", ""),
+    } for s in sales]
+    cols = ["number", "date", "customer", "customer_type", "subtotal", "gst", "discount", "total", "payment", "user"]
+    if fmt == "json":
+        return {"rows": rows, "cols": cols, "totals": {"total": sum(r["total"] for r in rows), "count": len(rows)}}
+    if fmt == "xlsx":
+        return _stream(to_xlsx(rows, cols, "Sales"), "xlsx", "sales-report")
+    return _stream(to_csv(rows, cols).encode(), "csv", "sales-report")
+
+@api.get("/reports/purchases")
+async def report_purchases(
+    fr: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None, alias="to"),
+    supplier_id: Optional[str] = None,
+    payment_mode: Optional[str] = None,
+    product_id: Optional[str] = None,
+    category_id: Optional[str] = None,
+    fmt: str = "csv",
+    _=Depends(require_role("admin", "store_manager")),
+):
+    purchases = await _filtered_purchases(fr, to, supplier_id, payment_mode, product_id, category_id)
+    rows = [{
+        "number": s["number"], "date": s["created_at"][:10], "supplier": s["party_name"],
+        "subtotal": s["subtotal"], "gst": s["gst_total"], "total": s["total"],
+        "payment": s["payment_mode"],
+    } for s in purchases]
+    cols = ["number", "date", "supplier", "subtotal", "gst", "total", "payment"]
+    if fmt == "json":
+        return {"rows": rows, "cols": cols, "totals": {"total": sum(r["total"] for r in rows), "count": len(rows)}}
+    if fmt == "xlsx":
+        return _stream(to_xlsx(rows, cols, "Purchases"), "xlsx", "purchases-report")
+    return _stream(to_csv(rows, cols).encode(), "csv", "purchases-report")
+
+@api.get("/reports/inventory")
+async def report_inventory(
+    category_id: Optional[str] = None,
+    stock_status: Optional[str] = None,  # ok | low | out
+    fmt: str = "csv",
+    _=Depends(require_role("admin", "store_manager")),
+):
+    items = await db.products.find({}, {"_id": 0}).to_list(10000)
+    def keep(p):
+        if category_id and p.get("category_id") != category_id:
+            return False
+        if stock_status == "low" and not (0 < p["stock"] <= p["min_stock"]):
+            return False
+        if stock_status == "out" and p["stock"] > 0:
+            return False
+        if stock_status == "ok" and p["stock"] <= p["min_stock"]:
+            return False
+        return True
+    items = [p for p in items if keep(p)]
+    rows = [{
+        "sku": p["sku"], "name": p["name"], "brand": p.get("brand", ""),
+        "stock": p["stock"], "min_stock": p["min_stock"],
+        "purchase_price": p["purchase_price"], "selling_price": p["selling_price"],
+        "value": round(p["stock"] * p["purchase_price"], 2),
+    } for p in items]
+    cols = ["sku", "name", "brand", "stock", "min_stock", "purchase_price", "selling_price", "value"]
+    if fmt == "json":
+        return {"rows": rows, "cols": cols, "totals": {"value": sum(r["value"] for r in rows), "count": len(rows)}}
+    if fmt == "xlsx":
+        return _stream(to_xlsx(rows, cols, "Inventory"), "xlsx", "inventory-report")
+    return _stream(to_csv(rows, cols).encode(), "csv", "inventory-report")
 
 @api.get("/reports/profit-loss")
-async def profit_loss(_=Depends(require_role("admin"))):
-    sales = await db.transactions.find({"type": "sale"}, {"_id": 0}).to_list(5000)
-    products = await db.products.find({}, {"_id": 0}).to_list(5000)
+async def profit_loss(
+    fr: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None, alias="to"),
+    _=Depends(require_role("admin")),
+):
+    sales = await _filtered_sales(fr, to, None, None, None, None, None)
+    products = await db.products.find({}, {"_id": 0}).to_list(10000)
     pmap = {p["id"]: p for p in products}
     revenue = sum(s["total"] for s in sales)
     cogs = 0
     for s in sales:
         for it in s["items"]:
             cogs += pmap.get(it["product_id"], {}).get("purchase_price", 0) * it["qty"]
-    expenses = sum(c["amount"] for c in await db.cash_entries.find({"type": "expense"}, {"_id": 0}).to_list(5000))
+    cash = await db.cash_entries.find({}, {"_id": 0}).to_list(10000)
+    cash_r = [c for c in cash if _in_date_range(c["created_at"], fr, to)]
+    expenses = sum(c["amount"] for c in cash_r if c["type"] == "expense")
     return {"revenue": round(revenue, 2), "cogs": round(cogs, 2),
             "gross_profit": round(revenue - cogs, 2), "expenses": round(expenses, 2),
             "net_profit": round(revenue - cogs - expenses, 2)}
+
+# ------------------------------------------------------------------
+# Notes
+# ------------------------------------------------------------------
+@api.get("/notes")
+async def list_notes(user: dict = Depends(get_current_user)):
+    if user["role"] == "admin":
+        q = {}
+    else:
+        q = {"created_by_id": user["id"]}
+    notes = await db.notes.find(q, {"_id": 0}).sort([("pinned", -1), ("created_at", -1)]).to_list(2000)
+    return notes
+
+@api.post("/notes")
+async def create_note(data: NoteIn, user: dict = Depends(get_current_user)):
+    n = Note(
+        **data.model_dump(),
+        created_by_id=user["id"], created_by_name=user["name"],
+    ).model_dump()
+    await db.notes.insert_one(n)
+    n.pop("_id", None)
+    return n
+
+@api.put("/notes/{nid}")
+async def update_note(nid: str, data: NoteIn, user: dict = Depends(get_current_user)):
+    n = await db.notes.find_one({"id": nid})
+    if not n:
+        raise HTTPException(404, "Note not found")
+    if user["role"] != "admin" and n["created_by_id"] != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    await db.notes.update_one({"id": nid}, {"$set": {**data.model_dump(), "updated_at": now_iso()}})
+    out = await db.notes.find_one({"id": nid}, {"_id": 0})
+    return out
+
+@api.delete("/notes/{nid}")
+async def delete_note(nid: str, user: dict = Depends(get_current_user)):
+    n = await db.notes.find_one({"id": nid})
+    if not n:
+        raise HTTPException(404, "Note not found")
+    if user["role"] != "admin" and n["created_by_id"] != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    await db.notes.delete_one({"id": nid})
+    return {"ok": True}
 
 # ------------------------------------------------------------------
 # Settings

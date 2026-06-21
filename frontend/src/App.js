@@ -6,8 +6,6 @@ import { Toaster } from "@/components/ui/sonner";
 import Login from "@/pages/Login";
 import AppShell from "@/pages/AppShell";
 import Dashboard from "@/pages/Dashboard";
-import Products from "@/pages/Products";
-import Categories from "@/pages/Categories";
 import Customers from "@/pages/Customers";
 import Suppliers from "@/pages/Suppliers";
 import Purchases from "@/pages/Purchases";
@@ -18,6 +16,7 @@ import Accounting from "@/pages/Accounting";
 import Reports from "@/pages/Reports";
 import Settings from "@/pages/Settings";
 import Users from "@/pages/Users";
+import Notes from "@/pages/Notes";
 import InvoiceView from "@/pages/InvoiceView";
 
 const RequireAuth = ({ children, roles }) => {
@@ -37,16 +36,18 @@ const App = () => {
           <Route path="/invoice/:id" element={<RequireAuth><InvoiceView /></RequireAuth>} />
           <Route path="/" element={<RequireAuth><AppShell /></RequireAuth>}>
             <Route index element={<Dashboard />} />
-            <Route path="products" element={<RequireAuth roles={["admin","store_manager"]}><Products/></RequireAuth>} />
-            <Route path="categories" element={<RequireAuth roles={["admin","store_manager"]}><Categories/></RequireAuth>} />
+            <Route path="inventory" element={<RequireAuth roles={["admin","store_manager"]}><Inventory/></RequireAuth>} />
+            {/* legacy redirects */}
+            <Route path="products" element={<Navigate to="/inventory" replace/>} />
+            <Route path="categories" element={<Navigate to="/inventory?tab=categories" replace/>} />
             <Route path="customers" element={<Customers/>} />
             <Route path="suppliers" element={<RequireAuth roles={["admin","store_manager"]}><Suppliers/></RequireAuth>} />
             <Route path="purchases" element={<RequireAuth roles={["admin","store_manager"]}><Purchases/></RequireAuth>} />
             <Route path="pos" element={<RequireAuth roles={["admin","sales_person"]}><POS/></RequireAuth>} />
             <Route path="sales" element={<Sales/>} />
-            <Route path="inventory" element={<RequireAuth roles={["admin","store_manager"]}><Inventory/></RequireAuth>} />
             <Route path="accounting" element={<RequireAuth roles={["admin"]}><Accounting/></RequireAuth>} />
             <Route path="reports" element={<RequireAuth roles={["admin","store_manager"]}><Reports/></RequireAuth>} />
+            <Route path="notes" element={<Notes/>} />
             <Route path="users" element={<RequireAuth roles={["admin"]}><Users/></RequireAuth>} />
             <Route path="settings" element={<RequireAuth roles={["admin"]}><Settings/></RequireAuth>} />
           </Route>

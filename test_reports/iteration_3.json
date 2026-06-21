@@ -1,0 +1,44 @@
+{
+  "summary": "Iteration 3 testing of NX-One Dashboard date-range, Reports filters + multi-format export (csv/xlsx/json/pdf), Notes CRUD with RBAC, Inventory 4-tabs, and mobile responsive AppShell. Backend: 41/41 pytest passing (10 new tests added on top of the existing 31). Frontend: end-to-end verified on /dashboard, /inventory, /reports, /notes and the 414x900 mobile drawer flow. Notes role isolation verified twice (admin sees all, sales sees only own).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Dashboard chart container", "issues": ["Recharts emits 'width(-1) height(-1)' warnings on first render — cosmetic only, charts render correctly after layout settles. Same warning as iteration 2."]},
+      {"screen": "Note add/edit Dialog", "issues": ["Radix DialogContent missing aria-describedby / DialogDescription (a11y warning)"]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Optional a11y: add DialogDescription to Note add/edit dialog and Quick-add Customer dialog to silence Radix warning.",
+    "Optional: set minWidth/minHeight on dashboard chart ResponsiveContainer to suppress recharts width(-1) warnings on first paint.",
+    "Optional UX: /dashboard route — direct navigation to /dashboard renders blank gradient (only '/' works because router only mounts AppShell at '/'). If deep-linking to /dashboard is desired, add a route alias mapping /dashboard → AppShell index. Not a critical bug — main nav uses '/' or relative nav."
+  ],
+  "critical_code_review_comments": [
+    "Dashboard date range parsing: range_to.replace(microsecond=999000) is unusual (typically 999999). Edge values near 23:59:59.999000 work fine in practice but not strictly end-of-day. Low priority.",
+    "Reports /api/reports/profit-loss now accepts ?from/&to — kept admin-only; matches review request.",
+    "Notes RBAC implemented correctly: list_notes filters by created_by_id when role != admin; update/delete enforces ownership unless admin (matches review-request rules exactly).",
+    "Reports xlsx StreamingResponse content-type is application/vnd.openxmlformats-officedocument.spreadsheetml.sheet — verified, file starts with PK zip magic.",
+    "CSV report sales header order: number,date,customer,customer_type,subtotal,gst,discount,total,payment,user — verified by regression test.",
+    "to_csv() uses naive comma-replace, which is acceptable for current dataset but could break if values contain newlines. Low priority quoting improvement.",
+    "Dashboard fast_moving / slow_moving / dead_stock returned even when no sales exist (empty list) — graceful.",
+    "Notes endpoints don't restrict by role for CREATE (everyone authenticated can create), which matches the review-request expectation."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (added TestDashboard.test_dashboard_date_range_filters_sales, expanded TestReports with 6 new cases for fmt=json/xlsx + filters + future-range, added entire TestNotes class with 4 cases for RBAC + 404 paths). Existing 31 cases preserved."
+  ],
+  "success_rate": {"backend": "100% (41/41)", "frontend": "100% on critical flows (Dashboard KPI/range/eye-toggle, Inventory 4-tabs + adjustment + filter, Reports CSV+XLSX+PDF+tab-swap, Notes create+pin+RBAC isolation, Mobile drawer→Inventory nav)"},
+  "test_credentials": "admin/Admin@123, store/Store@123, sales/Sales@123 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Backend tests create/delete TEST_ prefixed products/customers/notes during runs (cleaned up). UI tests left behind one note 'TEST_UI Follow up' under admin (cosmetic — visible only to admin since RBAC). Cleanup recommended via DELETE /api/notes/{id} as admin if desired.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend pytest file is /app/backend/tests/backend_test.py (41 cases, all green). Frontend critical selectors confirmed: dash-range-trigger, dash-range-preset-last30, kpi-pl/pl-profit/pl-loss, hide-values-btn (masks ₹ values to '₹ ••••••'); inv-tab-{categories,products,adjust,filters}, adjust-mode-in, adjust-product-select, adjust-apply-btn, filter-stock-status; report-tab-{sales,purchases,inventory}, rf-customer/rf-supplier/rf-user/rf-payment/rf-category/rf-product, export-csv-btn (sales-report.csv), export-xlsx-btn (sales-report.xlsx), export-pdf-btn (window.print); add-note-btn, note-title, note-body, note-priority, save-note-btn, note-card-{id}, pin-{noteId}, status-{noteId}; mobile-menu-btn appears at <768px, sheet contains nav-{dashboard,pos,sales,purchases,inventory,customers,suppliers,accounting,reports,notes,users,settings}. Login lands at '/' (not /dashboard) — use page.wait_for_function(\"location.pathname !== '/login'\") rather than wait_for_url('**/dashboard**'). For pin testid use 'pin-{id}' (no 'note-' prefix). The DialogDescription/aria-describedby warnings on note dialog are pre-existing.",
+  "rca of the issue": "No app bugs. Two transient playwright-only failures observed (login wait_for_url too strict because root '/' is the dashboard, and a popover overlap during repeated hide-toggle clicks) were resolved by switching to wait_for_function on pathname and avoiding popover overlap. All review-request criteria pass."
+}

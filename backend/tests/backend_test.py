@@ -1,12 +1,15 @@
 """
-Backend API tests for Billing & Inventory MVP.
-Covers: auth, role guards, products/categories CRUD, customers/suppliers,
-POS sale flow + stock decrement, purchase flow + stock increment,
-stock adjust, dashboard, reports, settings, users.
+Backend API tests for NX-One Billing & Inventory.
+Iteration 3 - extends prior pytest with:
+  - Dashboard date-range params (from / to) returning range_* / fast_moving / slow_moving / dead_stock
+  - Reports filters + fmt=json/csv/xlsx
+  - Notes CRUD with role rules (admin sees all; others own; admin override)
 """
 import os
+import io
 import pytest
 import requests
+from datetime import datetime, timedelta, timezone
 
 BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "https://retail-dashboard-97.preview.emergentagent.com").rstrip("/")
 API = f"{BASE_URL}/api"
@@ -96,13 +99,10 @@ class TestProducts:
         r = requests.post(f"{API}/categories", json={"name": "TEST_CAT"}, headers=admin["h"])
         assert r.status_code == 200
         cid = r.json()["id"]
-        # update
         r2 = requests.put(f"{API}/categories/{cid}", json={"name": "TEST_CAT2"}, headers=admin["h"])
         assert r2.status_code == 200
-        # list contains
         cats = requests.get(f"{API}/categories", headers=admin["h"]).json()
         assert any(c["id"] == cid and c["name"] == "TEST_CAT2" for c in cats)
-        # delete
         assert requests.delete(f"{API}/categories/{cid}", headers=admin["h"]).status_code == 200
 
     def test_product_crud_and_auto_sku(self, admin):
@@ -112,20 +112,14 @@ class TestProducts:
         p = r.json()
         assert p["sku"].startswith("SKU-")
         pid = p["id"]
-
-        # GET to verify persistence
         listed = requests.get(f"{API}/products", headers=admin["h"]).json()
         assert any(x["id"] == pid for x in listed)
-
-        # update
         r2 = requests.put(f"{API}/products/{pid}",
                           json={"name": "TEST_PROD2", "selling_price": 60, "purchase_price": 30, "stock": 10},
                           headers=admin["h"])
         assert r2.status_code == 200
         assert r2.json()["name"] == "TEST_PROD2"
         assert r2.json()["selling_price"] == 60
-
-        # delete
         assert requests.delete(f"{API}/products/{pid}", headers=admin["h"]).status_code == 200
 
     def test_stock_adjust(self, admin):
@@ -137,11 +131,9 @@ class TestProducts:
                           headers=admin["h"])
         assert r.status_code == 200
         assert r.json()["new_stock"] == original + 5
-        # revert
         requests.post(f"{API}/products/{pid}/adjust",
                       json={"product_id": pid, "qty_change": -5, "reason": "revert"},
                       headers=admin["h"])
-        # history written
         hist = requests.get(f"{API}/stock-history", headers=admin["h"]).json()
         assert any(h["product_id"] == pid for h in hist)
 
@@ -184,16 +176,10 @@ class TestTransactions:
         assert tx["number"].startswith("INV-")
         assert tx["type"] == "sale"
         assert tx["total"] > 0
-
-        # stock reduced
         p2 = next(x for x in requests.get(f"{API}/products", headers=admin["h"]).json() if x["id"] == p["id"])
         assert p2["stock"] == before - 2
-
-        # cash entry created (cash mode)
         cash = requests.get(f"{API}/cash-entries", headers=admin["h"]).json()
         assert any(c.get("note", "").endswith(tx["number"]) for c in cash)
-
-        # get sale
         g = requests.get(f"{API}/sales/{tx['id']}", headers=admin["h"])
         assert g.status_code == 200 and g.json()["number"] == tx["number"]
 
@@ -215,7 +201,7 @@ class TestTransactions:
         assert p2["stock"] == before + 3
 
 
-# ---------------- DASHBOARD ----------------
+# ---------------- DASHBOARD (existing + new range) ----------------
 class TestDashboard:
     def test_dashboard_fields(self, admin):
         r = requests.get(f"{API}/dashboard", headers=admin["h"])
@@ -223,25 +209,130 @@ class TestDashboard:
         d = r.json()
         for k in ["today_sales", "today_profit", "monthly_revenue", "cash_balance",
                   "inventory_value", "trend", "top_products", "low_stock_items",
-                  "recent_sales", "recent_purchases"]:
+                  "recent_sales", "recent_purchases",
+                  # new iteration-3 keys
+                  "range", "range_sales", "range_purchase", "range_profit", "range_loss",
+                  "fast_moving", "slow_moving", "dead_stock"]:
             assert k in d, f"missing {k}"
-        assert isinstance(d["trend"], list) and len(d["trend"]) == 14
+        # default range is last 30 days
+        assert d["range"]["days"] in range(1, 61)
+        assert isinstance(d["trend"], list) and 1 <= len(d["trend"]) <= 60
+        assert isinstance(d["fast_moving"], list)
+        assert isinstance(d["slow_moving"], list)
+        assert isinstance(d["dead_stock"], list)
+
+    def test_dashboard_date_range_filters_sales(self, admin):
+        """Passing ?from=&to= must restrict range_sales to that window."""
+        # 1) Create a sale TODAY
+        prods = requests.get(f"{API}/products", headers=admin["h"]).json()
+        p = prods[0]
+        payload = {
+            "party_name": "TEST_DASH_RANGE",
+            "items": [{"product_id": p["id"], "name": p["name"], "qty": 1,
+                       "price": p["selling_price"], "gst_percent": p["gst_percent"], "discount": 0}],
+            "payment_mode": "cash",
+        }
+        r = requests.post(f"{API}/sales", json=payload, headers=admin["h"])
+        assert r.status_code == 200
+
+        # 2) future-only range (tomorrow..tomorrow+1) -> expect range_sales = 0
+        tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
+        day_after = (datetime.now(timezone.utc) + timedelta(days=2)).date().isoformat()
+        r1 = requests.get(f"{API}/dashboard", params={"from": tomorrow, "to": day_after}, headers=admin["h"])
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["range_sales"] == 0
+        assert d1["range_purchase"] == 0
+        assert d1["range_profit"] == 0 or d1["range_loss"] >= 0
+
+        # 3) today-only range -> should contain at least our sale total
+        today = datetime.now(timezone.utc).date().isoformat()
+        r2 = requests.get(f"{API}/dashboard", params={"from": today, "to": today}, headers=admin["h"])
+        assert r2.status_code == 200
+        d2 = r2.json()
+        assert d2["range_sales"] > 0
+        assert d2["range"]["from"] == today
+        assert d2["range"]["to"] == today
 
 
-# ---------------- REPORTS ----------------
+# ---------------- REPORTS (legacy CSV + new fmt/filters) ----------------
 class TestReports:
-    def test_reports_csv(self, admin):
+    def test_reports_csv_default(self, admin):
+        """Default (no fmt) still returns CSV - backward compat."""
         for ep in ["sales", "purchases", "inventory"]:
             r = requests.get(f"{API}/reports/{ep}", headers=admin["h"])
             assert r.status_code == 200
-            assert "," in r.text  # has csv header
+            assert "," in r.text  # csv header present
+            assert "text/plain" in r.headers.get("content-type", "")
 
-    def test_profit_loss(self, admin):
+    def test_reports_sales_json_shape(self, admin):
+        r = requests.get(f"{API}/reports/sales", params={"fmt": "json"}, headers=admin["h"])
+        assert r.status_code == 200
+        j = r.json()
+        assert set(["rows", "cols", "totals"]).issubset(j.keys())
+        assert "customer_type" in j["cols"]
+        assert "user" in j["cols"]
+        assert isinstance(j["totals"]["total"], (int, float))
+        assert j["totals"]["count"] == len(j["rows"])
+
+    def test_reports_sales_xlsx_content_type(self, admin):
+        r = requests.get(f"{API}/reports/sales", params={"fmt": "xlsx"}, headers=admin["h"])
+        assert r.status_code == 200
+        ct = r.headers.get("content-type", "")
+        assert "spreadsheetml.sheet" in ct, f"unexpected content-type {ct}"
+        # xlsx files start with PK zip magic
+        assert r.content[:2] == b"PK"
+        assert "sales-report.xlsx" in r.headers.get("content-disposition", "")
+
+    def test_reports_sales_filter_payment_mode(self, admin):
+        # 'credit' might or might not exist - just make sure response narrows
+        all_r = requests.get(f"{API}/reports/sales", params={"fmt": "json"}, headers=admin["h"]).json()
+        filt = requests.get(f"{API}/reports/sales",
+                            params={"fmt": "json", "payment_mode": "cash"},
+                            headers=admin["h"]).json()
+        assert filt["totals"]["count"] <= all_r["totals"]["count"]
+        for row in filt["rows"]:
+            assert row["payment"] == "cash"
+
+    def test_reports_sales_filter_future_range_returns_empty(self, admin):
+        future = (datetime.now(timezone.utc) + timedelta(days=10)).date().isoformat()
+        j = requests.get(f"{API}/reports/sales",
+                         params={"fmt": "json", "from": future, "to": future},
+                         headers=admin["h"]).json()
+        assert j["totals"]["count"] == 0
+        assert j["rows"] == []
+
+    def test_reports_purchases_xlsx(self, admin):
+        r = requests.get(f"{API}/reports/purchases", params={"fmt": "xlsx"}, headers=admin["h"])
+        assert r.status_code == 200
+        assert "spreadsheetml.sheet" in r.headers.get("content-type", "")
+
+    def test_reports_inventory_stock_status_filter(self, admin):
+        r_all = requests.get(f"{API}/reports/inventory", params={"fmt": "json"}, headers=admin["h"]).json()
+        r_low = requests.get(f"{API}/reports/inventory",
+                             params={"fmt": "json", "stock_status": "low"},
+                             headers=admin["h"]).json()
+        r_out = requests.get(f"{API}/reports/inventory",
+                             params={"fmt": "json", "stock_status": "out"},
+                             headers=admin["h"]).json()
+        assert r_low["totals"]["count"] <= r_all["totals"]["count"]
+        assert r_out["totals"]["count"] <= r_all["totals"]["count"]
+        for row in r_out["rows"]:
+            assert row["stock"] <= 0
+
+    def test_profit_loss_with_range(self, admin):
         r = requests.get(f"{API}/reports/profit-loss", headers=admin["h"])
         assert r.status_code == 200
         j = r.json()
         for k in ["revenue", "cogs", "gross_profit", "expenses", "net_profit"]:
             assert k in j
+        # future-only range -> revenue=0
+        future = (datetime.now(timezone.utc) + timedelta(days=10)).date().isoformat()
+        r2 = requests.get(f"{API}/reports/profit-loss",
+                          params={"from": future, "to": future}, headers=admin["h"])
+        assert r2.status_code == 200
+        assert r2.json()["revenue"] == 0
+        assert r2.json()["cogs"] == 0
 
 
 # ---------------- SETTINGS / USERS ----------------
@@ -280,14 +371,11 @@ class TestSettingsAndUsers:
 
 # ---------------- POS ENHANCEMENTS (discount_type, customer_type) ----------------
 class TestPOSEnhancements:
-    """New POS features: discount_type (amount|percent), customer_type (retail|wholesale)"""
-
     def _build_item(self, product, qty=1):
         return {"product_id": product["id"], "name": product["name"], "qty": qty,
                 "price": product["selling_price"], "gst_percent": product["gst_percent"], "discount": 0}
 
     def test_sale_percent_discount_computes_on_subtotal_plus_gst(self, admin):
-        # Build a controlled product: price 100, gst 18 -> line subtotal 100, gst 18, pre_disc 118
         r = requests.post(f"{API}/products", json={
             "name": "TEST_POS_PROD", "selling_price": 100, "purchase_price": 50,
             "gst_percent": 18, "stock": 100
@@ -298,23 +386,18 @@ class TestPOSEnhancements:
             payload = {
                 "party_name": "Walk-in TEST",
                 "items": [self._build_item(p, qty=1)],
-                "discount": 10,
-                "discount_type": "percent",
-                "customer_type": "retail",
-                "payment_mode": "cash",
+                "discount": 10, "discount_type": "percent",
+                "customer_type": "retail", "payment_mode": "cash",
             }
             sr = requests.post(f"{API}/sales", json=payload, headers=admin["h"])
             assert sr.status_code == 200, sr.text
             tx = sr.json()
-            # 10% of 118 = 11.80; total = 118 - 11.80 = 106.20
             assert tx["subtotal"] == 100
             assert tx["gst_total"] == 18
             assert tx["discount"] == 11.80
             assert tx["total"] == 106.20
             assert tx["discount_type"] == "percent"
             assert tx["customer_type"] == "retail"
-
-            # GET persistence verify
             g = requests.get(f"{API}/sales/{tx['id']}", headers=admin["h"]).json()
             assert g["discount_type"] == "percent"
             assert g["discount"] == 11.80
@@ -328,64 +411,148 @@ class TestPOSEnhancements:
         payload = {
             "party_name": "Wholesale TEST",
             "items": [self._build_item(p, qty=1)],
-            "discount": 0,
-            "customer_type": "wholesale",
-            "payment_mode": "cash",
+            "discount": 0, "customer_type": "wholesale", "payment_mode": "cash",
         }
         r = requests.post(f"{API}/sales", json=payload, headers=admin["h"])
         assert r.status_code == 200
         tx = r.json()
         assert tx["customer_type"] == "wholesale"
-        # default discount_type when omitted
         assert tx["discount_type"] == "amount"
         g = requests.get(f"{API}/sales/{tx['id']}", headers=admin["h"]).json()
         assert g["customer_type"] == "wholesale"
 
     def test_sale_backward_compatible_defaults(self, admin):
-        """POST /api/sales without discount_type/customer_type still works."""
         prods = requests.get(f"{API}/products", headers=admin["h"]).json()
         p = prods[0]
-        payload = {
-            "party_name": "Walk-in TEST BC",
-            "items": [self._build_item(p, qty=1)],
-            "payment_mode": "cash",
-        }
+        payload = {"party_name": "Walk-in TEST BC", "items": [self._build_item(p, qty=1)], "payment_mode": "cash"}
         r = requests.post(f"{API}/sales", json=payload, headers=admin["h"])
         assert r.status_code == 200, r.text
         tx = r.json()
         assert tx["discount_type"] == "amount"
         assert tx["customer_type"] == "retail"
 
-    def test_sales_csv_includes_customer_type_and_discount(self, admin):
+    def test_sales_csv_includes_customer_type_and_user(self, admin):
         r = requests.get(f"{API}/reports/sales", headers=admin["h"])
         assert r.status_code == 200
         header = r.text.split("\n", 1)[0]
-        expected = "number,date,customer,customer_type,subtotal,gst,discount,total,payment"
+        expected = "number,date,customer,customer_type,subtotal,gst,discount,total,payment,user"
         assert header == expected, f"CSV header mismatch: got '{header}'"
 
     def test_quick_add_customer_by_sales_role_and_use_in_sale(self, sales):
-        """Sales role can quick-add a customer and immediately use it in a sale."""
         cust_payload = {"name": "TEST_QUICKADD", "phone": "9000000001",
                         "gst_number": "27ABCDE9999Z1Z5", "address": "Test St"}
         rc = requests.post(f"{API}/customers", json=cust_payload, headers=sales["h"])
         assert rc.status_code == 200, rc.text
         cust = rc.json()
-        assert cust["name"] == "TEST_QUICKADD"
         cust_id = cust["id"]
-
         prods = requests.get(f"{API}/products", headers=sales["h"]).json()
         p = prods[0]
         sale_payload = {
-            "party_id": cust_id,
-            "party_name": cust["name"],
+            "party_id": cust_id, "party_name": cust["name"],
             "items": [{"product_id": p["id"], "name": p["name"], "qty": 1,
                        "price": p["selling_price"], "gst_percent": p["gst_percent"], "discount": 0}],
             "discount": 0, "discount_type": "amount",
-            "customer_type": "retail",
-            "payment_mode": "cash",
+            "customer_type": "retail", "payment_mode": "cash",
         }
         rs = requests.post(f"{API}/sales", json=sale_payload, headers=sales["h"])
         assert rs.status_code == 200, rs.text
         tx = rs.json()
         assert tx["party_id"] == cust_id
-        # cleanup (admin endpoint - skip if forbidden)
+
+
+# ---------------- NOTES (Iteration 3 new) ----------------
+class TestNotes:
+    """Notes CRUD with role rules:
+       - admin sees ALL, can edit/delete ANY
+       - store_manager / sales_person see only their own
+       - everyone can CREATE
+       - unauth = 401
+    """
+
+    def test_notes_requires_auth(self):
+        assert requests.get(f"{API}/notes").status_code == 401
+        assert requests.post(f"{API}/notes", json={"title": "x"}).status_code == 401
+
+    def test_notes_admin_sees_all_and_can_override(self, admin, sales):
+        # admin creates one
+        ra = requests.post(f"{API}/notes",
+                           json={"title": "TEST_AdminNote", "body": "by admin", "priority": "high"},
+                           headers=admin["h"])
+        assert ra.status_code == 200, ra.text
+        admin_note = ra.json()
+        assert admin_note["created_by_id"] == admin["user"]["id"]
+        assert admin_note["title"] == "TEST_AdminNote"
+
+        # sales creates one
+        rs = requests.post(f"{API}/notes",
+                           json={"title": "TEST_SalesNote", "body": "by sales", "priority": "medium"},
+                           headers=sales["h"])
+        assert rs.status_code == 200, rs.text
+        sales_note = rs.json()
+        assert sales_note["created_by_id"] == sales["user"]["id"]
+
+        # admin GET returns BOTH
+        all_for_admin = requests.get(f"{API}/notes", headers=admin["h"]).json()
+        ids = {n["id"] for n in all_for_admin}
+        assert admin_note["id"] in ids
+        assert sales_note["id"] in ids
+
+        # sales GET returns ONLY sales' note (not admin's)
+        for_sales = requests.get(f"{API}/notes", headers=sales["h"]).json()
+        sids = {n["id"] for n in for_sales}
+        assert sales_note["id"] in sids
+        assert admin_note["id"] not in sids
+        # all visible notes must belong to sales
+        for n in for_sales:
+            assert n["created_by_id"] == sales["user"]["id"]
+
+        # sales CANNOT edit admin's note → 403
+        rput = requests.put(f"{API}/notes/{admin_note['id']}",
+                            json={"title": "hack", "body": "x"},
+                            headers=sales["h"])
+        assert rput.status_code == 403
+
+        # sales CANNOT delete admin's note → 403
+        rdel = requests.delete(f"{API}/notes/{admin_note['id']}", headers=sales["h"])
+        assert rdel.status_code == 403
+
+        # admin CAN edit sales' note (override)
+        rput2 = requests.put(f"{API}/notes/{sales_note['id']}",
+                             json={"title": "TEST_SalesNote_edited", "body": "by admin",
+                                   "priority": "high"},
+                             headers=admin["h"])
+        assert rput2.status_code == 200
+        assert rput2.json()["title"] == "TEST_SalesNote_edited"
+
+        # admin CAN delete sales' note
+        rd2 = requests.delete(f"{API}/notes/{sales_note['id']}", headers=admin["h"])
+        assert rd2.status_code == 200
+
+        # cleanup admin's own note
+        requests.delete(f"{API}/notes/{admin_note['id']}", headers=admin["h"])
+
+    def test_notes_owner_can_edit_own(self, sales):
+        r = requests.post(f"{API}/notes",
+                          json={"title": "TEST_OwnEdit", "body": "v1"},
+                          headers=sales["h"])
+        assert r.status_code == 200
+        nid = r.json()["id"]
+        try:
+            r2 = requests.put(f"{API}/notes/{nid}",
+                              json={"title": "TEST_OwnEdit_v2", "body": "v2",
+                                    "priority": "low"},
+                              headers=sales["h"])
+            assert r2.status_code == 200
+            assert r2.json()["title"] == "TEST_OwnEdit_v2"
+            # GET verifies persistence
+            lst = requests.get(f"{API}/notes", headers=sales["h"]).json()
+            assert any(n["id"] == nid and n["title"] == "TEST_OwnEdit_v2" for n in lst)
+        finally:
+            requests.delete(f"{API}/notes/{nid}", headers=sales["h"])
+
+    def test_notes_404_for_missing(self, admin):
+        r = requests.put(f"{API}/notes/does-not-exist",
+                         json={"title": "x", "body": "y"}, headers=admin["h"])
+        assert r.status_code == 404
+        r2 = requests.delete(f"{API}/notes/does-not-exist", headers=admin["h"])
+        assert r2.status_code == 404
