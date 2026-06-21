@@ -244,13 +244,70 @@ class Settings(BaseModel):
     invoice_prefix: str = "INV"
     purchase_prefix: str = "PUR"
     invoice_footer: str = "Thank you for your business!"
-    invoice_template: Literal["tally", "simple"] = "tally"
+    invoice_template: Literal["tally", "simple", "modern", "marg"] = "tally"
     signature_url: str = ""
     # Tax
     default_gst: float = 18
     currency: str = "INR"
     currency_symbol: str = "₹"
     financial_year: str = "2025-26"
+    # Online store
+    online_store_enabled: bool = True
+    online_store_slug: str = "shop"
+    online_store_tagline: str = ""
+    whatsapp_number: str = ""
+    # Social
+    social_facebook: str = ""
+    social_instagram: str = ""
+    social_twitter: str = ""
+
+class TicketIn(BaseModel):
+    subject: str
+    priority: Literal["low", "medium", "high", "urgent"] = "medium"
+    description: str
+    attachment_url: str = ""
+    category: str = "general"  # general | bug | feature
+
+class Ticket(BaseModel):
+    id: str = Field(default_factory=new_id)
+    subject: str
+    priority: Literal["low", "medium", "high", "urgent"] = "medium"
+    description: str
+    attachment_url: str = ""
+    category: str = "general"
+    status: Literal["open", "in_progress", "resolved", "closed"] = "open"
+    created_by_id: str
+    created_by_name: str
+    created_at: str = Field(default_factory=now_iso)
+    updated_at: str = Field(default_factory=now_iso)
+
+class CampaignIn(BaseModel):
+    title: str
+    channel: Literal["whatsapp", "sms", "facebook", "email"] = "whatsapp"
+    message: str
+    audience: Literal["all", "retail", "wholesale", "birthday", "selected"] = "all"
+    customer_ids: List[str] = []
+
+class Campaign(BaseModel):
+    id: str = Field(default_factory=new_id)
+    title: str
+    channel: str
+    message: str
+    audience: str
+    customer_ids: List[str] = []
+    sent_count: int = 0
+    created_by_name: str = ""
+    created_at: str = Field(default_factory=now_iso)
+
+class HeldBillIn(BaseModel):
+    party_id: Optional[str] = None
+    party_name: str = ""
+    items: List[TxItem]
+    discount: float = 0
+    discount_type: str = "amount"
+    customer_type: str = "retail"
+    payment_mode: str = "cash"
+    note: str = ""
 
 class NoteIn(BaseModel):
     title: str
@@ -1205,6 +1262,135 @@ async def get_settings(_=Depends(get_current_user)):
 @api.put("/settings")
 async def update_settings(data: Settings, _=Depends(require_role("admin"))):
     await db.settings.update_one({"id": "default"}, {"$set": data.model_dump()}, upsert=True)
+    return {"ok": True}
+
+# ------------------------------------------------------------------
+# Tickets / Support
+# ------------------------------------------------------------------
+@api.get("/tickets")
+async def list_tickets(user: dict = Depends(get_current_user)):
+    q = {} if user["role"] == "admin" else {"created_by_id": user["id"]}
+    return await db.tickets.find(q, {"_id": 0}).sort("created_at", -1).to_list(1000)
+
+@api.post("/tickets")
+async def create_ticket(data: TicketIn, user: dict = Depends(get_current_user)):
+    t = Ticket(**data.model_dump(), created_by_id=user["id"], created_by_name=user["name"]).model_dump()
+    await db.tickets.insert_one(t)
+    t.pop("_id", None)
+    return t
+
+@api.put("/tickets/{tid}/status")
+async def update_ticket_status(tid: str, status: str, _=Depends(require_role("admin"))):
+    if status not in ("open", "in_progress", "resolved", "closed"):
+        raise HTTPException(400, "Invalid status")
+    await db.tickets.update_one({"id": tid}, {"$set": {"status": status, "updated_at": now_iso()}})
+    return {"ok": True}
+
+@api.delete("/tickets/{tid}")
+async def delete_ticket(tid: str, user: dict = Depends(get_current_user)):
+    t = await db.tickets.find_one({"id": tid})
+    if not t:
+        raise HTTPException(404, "Not found")
+    if user["role"] != "admin" and t["created_by_id"] != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    await db.tickets.delete_one({"id": tid})
+    return {"ok": True}
+
+# ------------------------------------------------------------------
+# Marketing — Campaigns & Analytics
+# ------------------------------------------------------------------
+@api.get("/marketing/campaigns")
+async def list_campaigns(_=Depends(require_role("admin"))):
+    return await db.campaigns.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+
+@api.post("/marketing/campaigns")
+async def create_campaign(data: CampaignIn, user: dict = Depends(require_role("admin"))):
+    c = Campaign(**data.model_dump(), created_by_name=user["name"]).model_dump()
+    await db.campaigns.insert_one(c)
+    c.pop("_id", None)
+    return c
+
+@api.post("/marketing/campaigns/{cid}/send")
+async def mark_campaign_sent(cid: str, count: int = 0, _=Depends(require_role("admin"))):
+    await db.campaigns.update_one({"id": cid}, {"$set": {"sent_count": count}})
+    return {"ok": True}
+
+@api.delete("/marketing/campaigns/{cid}")
+async def delete_campaign(cid: str, _=Depends(require_role("admin"))):
+    await db.campaigns.delete_one({"id": cid})
+    return {"ok": True}
+
+@api.get("/marketing/analytics")
+async def marketing_analytics(_=Depends(require_role("admin"))):
+    sales = await db.transactions.find({"type": "sale"}, {"_id": 0}).to_list(20000)
+    parties = await db.parties.find({"type": "customer"}, {"_id": 0}).to_list(10000)
+    pmap = {p["id"]: p for p in parties}
+    by_cust = {}
+    for s in sales:
+        pid = s.get("party_id")
+        if not pid:
+            continue
+        d = by_cust.setdefault(pid, {"name": pmap.get(pid, {}).get("name", "Unknown"),
+                                     "phone": pmap.get(pid, {}).get("phone", ""),
+                                     "total": 0, "bills": 0, "last_date": ""})
+        d["total"] += s["total"]
+        d["bills"] += 1
+        if s["created_at"] > d["last_date"]:
+            d["last_date"] = s["created_at"]
+    cust_list = list(by_cust.values())
+    repeat = [c for c in cust_list if c["bills"] > 1]
+    top = sorted(cust_list, key=lambda x: -x["total"])[:10]
+    most_active = sorted(cust_list, key=lambda x: -x["bills"])[:10]
+    # New customers: created in last 30 days
+    now = datetime.now(timezone.utc)
+    new_customers = [p for p in parties if parse_iso(p["created_at"]) > now - timedelta(days=30)]
+    return {
+        "total_customers": len(parties),
+        "repeat_count": len(repeat),
+        "new_count": len(new_customers),
+        "top_customers": [{"name": t["name"], "total": round(t["total"], 2), "bills": t["bills"]} for t in top],
+        "most_active": [{"name": t["name"], "bills": t["bills"], "total": round(t["total"], 2)} for t in most_active],
+        "repeat_customers": [{"name": c["name"], "bills": c["bills"], "total": round(c["total"], 2)} for c in repeat][:20],
+    }
+
+# ------------------------------------------------------------------
+# Public Online Store
+# ------------------------------------------------------------------
+@api.get("/store/{slug}")
+async def public_store(slug: str):
+    s = await db.settings.find_one({"id": "default"}, {"_id": 0})
+    if not s or not s.get("online_store_enabled") or s.get("online_store_slug") != slug:
+        raise HTTPException(404, "Store not found")
+    products = await db.products.find({"status": {"$ne": False}}, {"_id": 0}).to_list(2000)
+    categories = await db.categories.find({}, {"_id": 0}).to_list(500)
+    public_settings = {
+        "company_name": s.get("company_name"), "brand_name": s.get("brand_name"),
+        "logo_url": s.get("logo_url"), "address": s.get("address"),
+        "phone": s.get("phone"), "email": s.get("email"), "website": s.get("website"),
+        "whatsapp_number": s.get("whatsapp_number") or s.get("phone"),
+        "online_store_tagline": s.get("online_store_tagline", ""),
+        "social_facebook": s.get("social_facebook"), "social_instagram": s.get("social_instagram"),
+    }
+    return {"settings": public_settings, "products": products, "categories": categories}
+
+# ------------------------------------------------------------------
+# Held bills
+# ------------------------------------------------------------------
+@api.get("/held-bills")
+async def list_held(user: dict = Depends(get_current_user)):
+    return await db.held_bills.find({"created_by_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(100)
+
+@api.post("/held-bills")
+async def hold_bill(data: HeldBillIn, user: dict = Depends(get_current_user)):
+    b = {**data.model_dump(), "id": new_id(), "created_by_id": user["id"],
+         "created_by_name": user["name"], "created_at": now_iso()}
+    await db.held_bills.insert_one(b)
+    b.pop("_id", None)
+    return b
+
+@api.delete("/held-bills/{bid}")
+async def delete_held(bid: str, user: dict = Depends(get_current_user)):
+    await db.held_bills.delete_one({"id": bid, "created_by_id": user["id"]})
     return {"ok": True}
 
 # ------------------------------------------------------------------

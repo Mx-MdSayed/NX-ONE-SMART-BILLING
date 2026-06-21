@@ -130,6 +130,8 @@ export default function Settings() {
                       <SelectContent>
                         <SelectItem value="tally">Tally A4 Style</SelectItem>
                         <SelectItem value="simple">Simple GST</SelectItem>
+                        <SelectItem value="modern">Modern (Premium)</SelectItem>
+                        <SelectItem value="marg">Marg ERP Style</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>

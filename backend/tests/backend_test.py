@@ -807,3 +807,253 @@ class TestCAReports:
     def test_payment_collection_denied_for_non_admin(self, store):
         r = requests.get(f"{API}/reports/payment-collection?fmt=json", headers=store["h"])
         assert r.status_code == 403
+
+
+# ====================================================================
+# Iteration 5 - Held Bills, Tickets, Marketing, Public Store, Settings
+# ====================================================================
+
+# ---------------- Held bills (per-user) ----------------
+class TestHeldBills:
+    def test_admin_can_hold_and_resume(self, admin):
+        payload = {"party_name": "TEST_HELD_Walkin", "items": [{"product_id": "p1", "name": "TEST_item", "qty": 1, "price": 10, "tax_rate": 0}], "note": "hold-test"}
+        r = requests.post(f"{API}/held-bills", json=payload, headers=admin["h"])
+        assert r.status_code == 200, r.text
+        bill = r.json()
+        assert "id" in bill
+        bid = bill["id"]
+        # Listing
+        l = requests.get(f"{API}/held-bills", headers=admin["h"])
+        assert l.status_code == 200
+        ids = [b["id"] for b in l.json()]
+        assert bid in ids
+        # Delete
+        d = requests.delete(f"{API}/held-bills/{bid}", headers=admin["h"])
+        assert d.status_code == 200
+        l2 = requests.get(f"{API}/held-bills", headers=admin["h"])
+        assert bid not in [b["id"] for b in l2.json()]
+
+    def test_held_bills_are_per_user(self, admin, store):
+        payload = {"party_name": "TEST_HELD_PERUSER", "items": [{"product_id": "p1", "name": "TEST_item", "qty": 1, "price": 5, "tax_rate": 0}]}
+        r = requests.post(f"{API}/held-bills", json=payload, headers=admin["h"])
+        assert r.status_code == 200
+        bid = r.json()["id"]
+        # store should not see admin's held bill
+        l = requests.get(f"{API}/held-bills", headers=store["h"])
+        assert l.status_code == 200
+        assert bid not in [b["id"] for b in l.json()]
+        # cleanup
+        requests.delete(f"{API}/held-bills/{bid}", headers=admin["h"])
+
+    def test_held_bills_requires_auth(self):
+        r = requests.get(f"{API}/held-bills")
+        assert r.status_code == 401
+
+
+# ---------------- Tickets (role-aware) ----------------
+class TestTickets:
+    @pytest.fixture(scope="class")
+    def created_ticket(self, sales):
+        payload = {"subject": "TEST_TICKET_subj", "description": "test desc", "priority": "medium", "category": "bug"}
+        r = requests.post(f"{API}/tickets", json=payload, headers=sales["h"])
+        assert r.status_code == 200, r.text
+        t = r.json()
+        assert t["subject"] == "TEST_TICKET_subj"
+        assert t["status"] == "open"
+        assert t["category"] == "bug"
+        yield t
+        # cleanup as admin
+        admin_tok, _ = _login("admin", "Admin@123")
+        requests.delete(f"{API}/tickets/{t['id']}", headers={"Authorization": f"Bearer {admin_tok}"})
+
+    def test_sales_sees_only_own(self, sales, created_ticket):
+        r = requests.get(f"{API}/tickets", headers=sales["h"])
+        assert r.status_code == 200
+        rows = r.json()
+        assert created_ticket["id"] in [t["id"] for t in rows]
+        for t in rows:
+            assert t["created_by_id"] == sales["user"]["id"]
+
+    def test_admin_sees_all(self, admin, created_ticket):
+        r = requests.get(f"{API}/tickets", headers=admin["h"])
+        assert r.status_code == 200
+        ids = [t["id"] for t in r.json()]
+        assert created_ticket["id"] in ids
+
+    def test_admin_update_status(self, admin, created_ticket):
+        r = requests.put(f"{API}/tickets/{created_ticket['id']}/status?status=in_progress", headers=admin["h"])
+        assert r.status_code == 200
+        # verify
+        rows = requests.get(f"{API}/tickets", headers=admin["h"]).json()
+        match = [t for t in rows if t["id"] == created_ticket["id"]]
+        assert match and match[0]["status"] == "in_progress"
+
+    def test_non_admin_cannot_update_status(self, sales, created_ticket):
+        r = requests.put(f"{API}/tickets/{created_ticket['id']}/status?status=closed", headers=sales["h"])
+        assert r.status_code == 403
+
+    def test_invalid_status(self, admin, created_ticket):
+        r = requests.put(f"{API}/tickets/{created_ticket['id']}/status?status=bogus", headers=admin["h"])
+        assert r.status_code == 400
+
+    def test_non_owner_non_admin_cannot_delete(self, store, sales):
+        # sales creates a ticket
+        payload = {"subject": "TEST_TICKET_del", "description": "x", "priority": "low", "category": "general"}
+        r = requests.post(f"{API}/tickets", json=payload, headers=sales["h"])
+        assert r.status_code == 200
+        tid = r.json()["id"]
+        # store tries to delete
+        d = requests.delete(f"{API}/tickets/{tid}", headers=store["h"])
+        assert d.status_code == 403
+        # owner deletes
+        d2 = requests.delete(f"{API}/tickets/{tid}", headers=sales["h"])
+        assert d2.status_code == 200
+
+
+# ---------------- Marketing (admin-only) ----------------
+class TestMarketing:
+    def test_list_campaigns_admin_only(self, store, sales):
+        assert requests.get(f"{API}/marketing/campaigns", headers=store["h"]).status_code == 403
+        assert requests.get(f"{API}/marketing/campaigns", headers=sales["h"]).status_code == 403
+
+    def test_campaign_crud_and_send(self, admin):
+        payload = {"title": "TEST_CAMP_Diwali", "channel": "whatsapp", "message": "hello", "audience": "all"}
+        r = requests.post(f"{API}/marketing/campaigns", json=payload, headers=admin["h"])
+        assert r.status_code == 200
+        c = r.json()
+        cid = c["id"]
+        assert c["title"] == "TEST_CAMP_Diwali"
+        assert c["sent_count"] == 0
+        # list
+        l = requests.get(f"{API}/marketing/campaigns", headers=admin["h"])
+        assert l.status_code == 200
+        assert cid in [x["id"] for x in l.json()]
+        # send
+        s = requests.post(f"{API}/marketing/campaigns/{cid}/send?count=12", headers=admin["h"])
+        assert s.status_code == 200
+        l2 = requests.get(f"{API}/marketing/campaigns", headers=admin["h"]).json()
+        match = [x for x in l2 if x["id"] == cid]
+        assert match and match[0]["sent_count"] == 12
+        # delete
+        d = requests.delete(f"{API}/marketing/campaigns/{cid}", headers=admin["h"])
+        assert d.status_code == 200
+        l3 = requests.get(f"{API}/marketing/campaigns", headers=admin["h"]).json()
+        assert cid not in [x["id"] for x in l3]
+
+    def test_analytics_admin_only(self, store):
+        assert requests.get(f"{API}/marketing/analytics", headers=store["h"]).status_code == 403
+
+    def test_analytics_shape(self, admin):
+        r = requests.get(f"{API}/marketing/analytics", headers=admin["h"])
+        assert r.status_code == 200
+        j = r.json()
+        for k in ("total_customers", "repeat_count", "new_count", "top_customers", "most_active", "repeat_customers"):
+            assert k in j, f"missing {k}"
+        assert isinstance(j["total_customers"], int)
+        assert isinstance(j["repeat_count"], int)
+        assert isinstance(j["new_count"], int)
+        assert isinstance(j["top_customers"], list)
+        assert isinstance(j["most_active"], list)
+
+
+# ---------------- Public Online Store ----------------
+class TestPublicStore:
+    @pytest.fixture(scope="class", autouse=True)
+    def _ensure_enabled(self, admin):
+        cur = requests.get(f"{API}/settings", headers=admin["h"]).json()
+        # snapshot
+        orig_enabled = cur.get("online_store_enabled", True)
+        orig_slug = cur.get("online_store_slug", "shop")
+        # ensure enabled and slug=shop
+        cur["online_store_enabled"] = True
+        cur["online_store_slug"] = "shop"
+        requests.put(f"{API}/settings", json=cur, headers=admin["h"])
+        yield
+        # restore
+        cur2 = requests.get(f"{API}/settings", headers=admin["h"]).json()
+        cur2["online_store_enabled"] = orig_enabled
+        cur2["online_store_slug"] = orig_slug
+        requests.put(f"{API}/settings", json=cur2, headers=admin["h"])
+
+    def test_public_shop_no_auth(self):
+        r = requests.get(f"{API}/store/shop")
+        assert r.status_code == 200, r.text
+        j = r.json()
+        assert "settings" in j and "products" in j and "categories" in j
+        s = j["settings"]
+        # public-safe whitelist: must NOT include private bank/upi/pan fields
+        for forbidden in ("bank_account_number", "ifsc_code", "upi_id", "qr_code_url", "pan_number"):
+            assert forbidden not in s, f"private field {forbidden} leaked"
+        # expected public fields
+        for k in ("company_name", "brand_name", "logo_url", "address", "phone", "email", "website",
+                  "whatsapp_number", "online_store_tagline", "social_facebook", "social_instagram"):
+            assert k in s
+
+    def test_disable_returns_404(self, admin):
+        cur = requests.get(f"{API}/settings", headers=admin["h"]).json()
+        cur["online_store_enabled"] = False
+        requests.put(f"{API}/settings", json=cur, headers=admin["h"])
+        r = requests.get(f"{API}/store/shop")
+        assert r.status_code == 404
+        # re-enable
+        cur["online_store_enabled"] = True
+        requests.put(f"{API}/settings", json=cur, headers=admin["h"])
+        r2 = requests.get(f"{API}/store/shop")
+        assert r2.status_code == 200
+
+    def test_wrong_slug_404(self):
+        r = requests.get(f"{API}/store/not-a-real-slug-xyz")
+        assert r.status_code == 404
+
+
+# ---------------- Settings - new store fields ----------------
+class TestSettingsStoreFields:
+    def test_settings_store_fields_roundtrip(self, admin):
+        cur = requests.get(f"{API}/settings", headers=admin["h"]).json()
+        snapshot = {k: cur.get(k) for k in (
+            "online_store_enabled", "online_store_slug", "online_store_tagline",
+            "whatsapp_number", "social_facebook", "social_instagram", "social_twitter",
+            "invoice_template",
+        )}
+        cur.update({
+            "online_store_enabled": True,
+            "online_store_slug": "shop",
+            "online_store_tagline": "TEST_tagline",
+            "whatsapp_number": "+919999999999",
+            "social_facebook": "https://facebook.com/test",
+            "social_instagram": "https://instagram.com/test",
+            "social_twitter": "https://twitter.com/test",
+        })
+        r = requests.put(f"{API}/settings", json=cur, headers=admin["h"])
+        assert r.status_code == 200
+        got = requests.get(f"{API}/settings", headers=admin["h"]).json()
+        assert got["online_store_enabled"] is True
+        assert got["online_store_slug"] == "shop"
+        assert got["online_store_tagline"] == "TEST_tagline"
+        assert got["whatsapp_number"] == "+919999999999"
+        assert got["social_facebook"] == "https://facebook.com/test"
+        assert got["social_instagram"] == "https://instagram.com/test"
+        assert got["social_twitter"] == "https://twitter.com/test"
+        # restore
+        cur.update(snapshot)
+        requests.put(f"{API}/settings", json=cur, headers=admin["h"])
+
+    def test_invoice_template_modern_and_marg(self, admin):
+        cur = requests.get(f"{API}/settings", headers=admin["h"]).json()
+        orig_tpl = cur.get("invoice_template", "tally")
+        for tpl in ("modern", "marg", "tally", "simple"):
+            cur["invoice_template"] = tpl
+            r = requests.put(f"{API}/settings", json=cur, headers=admin["h"])
+            assert r.status_code == 200, f"PUT failed for {tpl}: {r.text}"
+            got = requests.get(f"{API}/settings", headers=admin["h"]).json()
+            assert got["invoice_template"] == tpl
+        # restore
+        cur["invoice_template"] = orig_tpl
+        requests.put(f"{API}/settings", json=cur, headers=admin["h"])
+
+    def test_invoice_template_invalid_rejected(self, admin):
+        cur = requests.get(f"{API}/settings", headers=admin["h"]).json()
+        cur["invoice_template"] = "bogus_template"
+        r = requests.put(f"{API}/settings", json=cur, headers=admin["h"])
+        # Should fail Pydantic validation -> 422
+        assert r.status_code in (400, 422)

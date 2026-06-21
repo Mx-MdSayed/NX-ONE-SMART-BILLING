@@ -273,13 +273,23 @@ function AdminView({ d, hide }) {
 
 /* ------------------------- STORE MANAGER ------------------------- */
 function StoreManagerView({ d }) {
+  // bills count in range
+  const totalBills = (d.recent_sales || []).length + (d.range_sales > 0 ? 0 : 0);
+  // we approximate bills count from recent_sales total if backend not extended
   return (
     <>
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-        <Kpi testid="kpi-total-products" icon={Package} label="Total Products" value={d.total_products} gradient="from-indigo-500 to-violet-600" sub="across all categories"/>
-        <Kpi testid="kpi-low-stock" icon={AlertTriangle} label="Low Stock" value={d.low_stock_count} gradient="from-yellow-500 to-amber-600" sub="below threshold"/>
-        <Kpi testid="kpi-out-stock" icon={AlertTriangle} label="Out of Stock" value={d.out_of_stock_count} gradient="from-rose-500 to-red-500"/>
-        <Kpi testid="kpi-range-purchase" icon={ShoppingBag} label="Purchase (range)" value={formatINR(d.range_purchase)} gradient="from-sky-500 to-cyan-500"/>
+      <section className="grid grid-cols-2 sm:grid-cols-4 gap-5">
+        <Kpi testid="kpi-bills" icon={Receipt} label="Total Bills" value={(d.recent_sales || []).length} gradient="from-indigo-500 to-violet-600" sub="this range"/>
+        <Kpi testid="kpi-sales-amt" icon={IndianRupee} label="Sales Amount" value={formatINR(d.range_sales)} gradient="from-emerald-500 to-teal-600" sub={`${d.range.days} days`}/>
+        <Kpi testid="kpi-customers" icon={Users} label="Customers Served" value={d.total_customers} gradient="from-fuchsia-500 to-pink-500"/>
+        <Kpi testid="kpi-today-sales" icon={IndianRupee} label="Today's Sales" value={formatINR(d.today_sales)} gradient="from-sky-500 to-cyan-500"/>
+      </section>
+
+      <section className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <Kpi testid="kpi-month-sales" icon={IndianRupee} label="Monthly Sales" value={formatINR(d.monthly_revenue)} gradient="from-amber-500 to-orange-500"/>
+        <Kpi testid="kpi-total-products" icon={Package} label="Total Products" value={d.total_products} gradient="from-rose-500 to-red-500"/>
+        <Kpi testid="kpi-low-stock" icon={AlertTriangle} label="Low Stock" value={d.low_stock_count} gradient="from-yellow-500 to-amber-600"/>
+        <Kpi testid="kpi-out-stock" icon={AlertTriangle} label="Out of Stock" value={d.out_of_stock_count} gradient="from-rose-600 to-red-700"/>
       </section>
 
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
@@ -313,26 +323,27 @@ function StoreManagerView({ d }) {
         </div>
       </section>
 
-      <section className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        <MoverList title="Fast moving" icon={Zap} tone="emerald" items={d.fast_moving} renderRight={(it) => `${it.per_day}/day`}/>
-        <MoverList title="Slow moving" icon={Snowflake} tone="sky" items={d.slow_moving} renderRight={(it) => `${it.qty} sold`}/>
-      </section>
-
-      <RecentList title="Recent purchases" items={d.recent_purchases} tone="sky" testid="recent-purchases-list"/>
+      <RecentList title="Recent bills" items={d.recent_sales} tone="indigo" testid="recent-bills-list"/>
     </>
   );
 }
 
 /* ------------------------- SALES PERSON ------------------------- */
 function SalesPersonView({ d, hide }) {
-  // Filter recent_sales by current user-name later if needed
   const billsToday = (d.recent_sales || []).filter((s) => s.created_at.slice(0,10) === new Date().toISOString().slice(0,10));
   return (
     <>
-      <section className="grid grid-cols-1 sm:grid-cols-3 gap-5">
-        <Kpi testid="kpi-today-sales" icon={IndianRupee} label="Today's Sales" value={formatINR(d.today_sales)} gradient="from-emerald-500 to-teal-600" hidden={hide}/>
-        <Kpi testid="kpi-bills-today" icon={Receipt} label="Bills Today" value={billsToday.length} gradient="from-indigo-500 to-violet-600"/>
-        <Kpi testid="kpi-customers" icon={Users} label="Customers" value={d.total_customers} gradient="from-fuchsia-500 to-pink-500" sub="in your shop"/>
+      <section className="grid grid-cols-2 sm:grid-cols-4 gap-5">
+        <Kpi testid="kpi-bills" icon={Receipt} label="Total Bills" value={(d.recent_sales || []).length} gradient="from-indigo-500 to-violet-600"/>
+        <Kpi testid="kpi-sales-amt" icon={IndianRupee} label="Sales Amount" value={formatINR(d.range_sales)} gradient="from-emerald-500 to-teal-600" hidden={hide}/>
+        <Kpi testid="kpi-customers" icon={Users} label="Customers" value={d.total_customers} gradient="from-fuchsia-500 to-pink-500"/>
+        <Kpi testid="kpi-today-sales" icon={IndianRupee} label="Today's Sales" value={formatINR(d.today_sales)} gradient="from-sky-500 to-cyan-500" hidden={hide}/>
+      </section>
+
+      <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <Kpi testid="kpi-bills-today" icon={Receipt} label="Bills Today" value={billsToday.length} gradient="from-amber-500 to-orange-500"/>
+        <Kpi testid="kpi-month-sales" icon={IndianRupee} label="Monthly Sales" value={formatINR(d.monthly_revenue)} gradient="from-violet-500 to-purple-600" hidden={hide}/>
+        <Kpi testid="kpi-this-month-bills" icon={Receipt} label="Recent Bills" value={(d.recent_sales || []).length} gradient="from-rose-500 to-pink-500"/>
       </section>
 
       <RecentList title="Your recent bills" items={d.recent_sales} hide={hide} tone="indigo" testid="recent-sales-list"/>

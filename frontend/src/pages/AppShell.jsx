@@ -4,8 +4,8 @@ import { useAuth, can } from "@/lib/auth";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   LayoutDashboard, Users, Truck, ShoppingCart, ReceiptText, Boxes,
-  BookOpen, FileBarChart, Settings as SettingsIcon, LogOut, ScanLine,
-  Search, UserCog, StickyNote, Menu, X, Sparkles,
+  Megaphone, FileBarChart, Settings as SettingsIcon, LogOut, ScanLine,
+  Search, UserCog, StickyNote, Menu, Sparkles, LifeBuoy,
 } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -19,9 +19,10 @@ const NAV = [
   { to: "/inventory", label: "Inventory", icon: Boxes, roles: ["admin","store_manager"] },
   { to: "/customers", label: "Customers", icon: Users, roles: ["admin","sales_person","store_manager"] },
   { to: "/suppliers", label: "Suppliers", icon: Truck, roles: ["admin","store_manager"] },
-  { to: "/accounting", label: "Accounting", icon: BookOpen, roles: ["admin"] },
+  { to: "/marketing", label: "Marketing", icon: Megaphone, roles: ["admin"] },
   { to: "/reports", label: "Reports", icon: FileBarChart, roles: ["admin","store_manager"] },
   { to: "/notes", label: "Notes", icon: StickyNote, roles: ["admin","store_manager","sales_person"] },
+  { to: "/support", label: "Support", icon: LifeBuoy, roles: ["admin","store_manager","sales_person"] },
   { to: "/users", label: "Users", icon: UserCog, roles: ["admin"] },
   { to: "/settings", label: "Settings", icon: SettingsIcon, roles: ["admin"] },
 ];

@@ -14,17 +14,24 @@ import { toast } from "sonner";
 import {
   Plus, Trash2, ScanLine, Search, Banknote, CreditCard, Smartphone,
   Printer, UserPlus, ChevronDown, Percent, IndianRupee, User, QrCode,
+  Calculator, MessageCircle, PauseCircle, RefreshCw, Settings as SettingsIcon,
 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 
 const newCustomerEmpty = { name: "", phone: "", gst_number: "", address: "", email: "" };
 
 export default function POS() {
+  const nav = useNavigate();
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [settings, setSettings] = useState({});
+  const [heldBills, setHeldBills] = useState([]);
   const [cart, setCart] = useState([]);
   const [q, setQ] = useState("");
   const [selectedRow, setSelectedRow] = useState(null);
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [heldOpen, setHeldOpen] = useState(false);
+  const [calcExpr, setCalcExpr] = useState("");
 
   const [partyId, setPartyId] = useState("walk-in");
   const [custPickerOpen, setCustPickerOpen] = useState(false);
@@ -43,7 +50,63 @@ export default function POS() {
     api.get("/products").then((r) => setProducts(r.data.filter((p) => p.status !== false)));
     api.get("/customers").then((r) => setCustomers(r.data));
     api.get("/settings").then((r) => setSettings(r.data)).catch(() => {});
+    api.get("/held-bills").then((r) => setHeldBills(r.data)).catch(() => {});
   }, []);
+
+  const reloadHeld = () => api.get("/held-bills").then((r) => setHeldBills(r.data)).catch(() => {});
+
+  const holdCurrent = async () => {
+    if (cart.length === 0) return toast.error("Cart is empty");
+    try {
+      const party = customers.find((c) => c.id === partyId);
+      await api.post("/held-bills", {
+        party_id: party ? party.id : null,
+        party_name: party ? party.name : "Walk-in",
+        items: cart.map((i) => ({ product_id: i.product_id, name: i.name, qty: i.qty, price: i.price, gst_percent: i.gst_percent, discount: i.discount })),
+        discount: Number(discount) || 0, discount_type: discountType,
+        customer_type: customerType, payment_mode: paymentMode,
+      });
+      toast.success("Bill held");
+      setCart([]); setDiscount(0);
+      reloadHeld();
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+
+  const resumeHeld = (b) => {
+    setCart((b.items || []).map((it) => {
+      const p = products.find((x) => x.id === it.product_id);
+      return { ...it, stock: p?.stock || 0, unit: p?.unit || "pcs" };
+    }));
+    setDiscount(b.discount || 0); setDiscountType(b.discount_type || "amount");
+    setCustomerType(b.customer_type || "retail"); setPaymentMode(b.payment_mode || "cash");
+    setPartyId(b.party_id || "walk-in");
+    api.delete(`/held-bills/${b.id}`).then(reloadHeld);
+    setHeldOpen(false);
+    toast.success("Bill resumed");
+  };
+
+  const newBill = () => {
+    if (cart.length > 0 && !confirm("Discard current cart?")) return;
+    setCart([]); setDiscount(0); setPartyId("walk-in"); setCustomerType("retail"); setPaymentMode("cash");
+  };
+
+  const whatsappShareLast = () => {
+    if (!settings.whatsapp_number) return toast.error("Set WhatsApp number in Settings");
+    const lines = cart.map((c) => `${c.name} × ${c.qty} = ₹${(c.qty * c.price).toFixed(2)}`).join("%0A");
+    const text = `Hi! Your current order from ${settings.company_name}:%0A${lines}%0A%0ATotal: ₹${totals.total.toFixed(2)}`;
+    const phone = (settings.whatsapp_number || "").replace(/\D/g, "");
+    window.open(`https://wa.me/${phone}?text=${text}`, "_blank");
+  };
+
+  const evalCalc = () => {
+    try {
+      // safe evaluator: allow only numbers and basic ops
+      if (!/^[\d\s+\-*/().%]+$/.test(calcExpr)) throw new Error("Invalid");
+      // eslint-disable-next-line no-new-func
+      const v = Function(`"use strict";return (${calcExpr})`)();
+      setCalcExpr(String(v));
+    } catch { toast.error("Invalid expression"); }
+  };
 
   const filtered = useMemo(() => {
     if (!q) return products.slice(0, 14);
@@ -119,7 +182,18 @@ export default function POS() {
 
   return (
     <div className="space-y-5">
-      <PageHeader title="POS Billing" subtitle="Fast checkout — pick customer, add products, print bill in seconds." />
+      <PageHeader title="POS Billing" subtitle="Fast checkout — pick customer, add products, print bill in seconds."
+        right={
+          <div className="flex flex-wrap gap-2">
+            <Button data-testid="pos-calc-btn" variant="outline" size="sm" onClick={() => setCalcOpen(true)} className="bg-white h-9 gap-1.5"><Calculator size={14}/>Calculator</Button>
+            <Button data-testid="pos-wa-share-btn" variant="outline" size="sm" onClick={whatsappShareLast} className="bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100 h-9 gap-1.5"><MessageCircle size={14}/>WhatsApp</Button>
+            <Button data-testid="pos-hold-btn" variant="outline" size="sm" onClick={holdCurrent} className="bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100 h-9 gap-1.5"><PauseCircle size={14}/>Hold</Button>
+            <Button data-testid="pos-held-list-btn" variant="outline" size="sm" onClick={() => setHeldOpen(true)} className="bg-white h-9 gap-1.5">Resume{heldBills.length > 0 && <span className="ml-1 text-[10px] bg-amber-500 text-white rounded-full px-1.5">{heldBills.length}</span>}</Button>
+            <Button data-testid="pos-newbill-btn" variant="outline" size="sm" onClick={newBill} className="bg-white h-9 gap-1.5"><RefreshCw size={14}/>New Bill</Button>
+            <Button data-testid="pos-settings-shortcut" variant="outline" size="icon" onClick={() => nav("/settings")} className="bg-white h-9 w-9"><SettingsIcon size={14}/></Button>
+          </div>
+        }
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Products (narrower) */}
@@ -372,6 +446,41 @@ export default function POS() {
         bill={successBill}
         onNew={() => {}}
       />
+
+      {/* Calculator */}
+      <Dialog open={calcOpen} onOpenChange={setCalcOpen}>
+        <DialogContent className="max-w-xs">
+          <DialogHeader><DialogTitle>Calculator</DialogTitle></DialogHeader>
+          <Input data-testid="calc-display" value={calcExpr} onChange={(e) => setCalcExpr(e.target.value)} className="h-12 text-right text-lg font-mono" placeholder="0" autoFocus/>
+          <div className="grid grid-cols-4 gap-2">
+            {["7","8","9","/","4","5","6","*","1","2","3","-","0",".","C","+"].map((k) => (
+              <button key={k} onClick={() => k === "C" ? setCalcExpr("") : setCalcExpr((s) => s + k)}
+                className={`h-11 rounded-lg font-semibold transition-colors ${["/","*","-","+"].includes(k) ? "bg-indigo-50 text-indigo-700 hover:bg-indigo-100" : k === "C" ? "bg-rose-50 text-rose-600 hover:bg-rose-100" : "bg-slate-50 hover:bg-slate-100"}`}>{k}</button>
+            ))}
+          </div>
+          <Button data-testid="calc-equals" onClick={evalCalc} className="w-full bg-indigo-600 hover:bg-indigo-700">=</Button>
+        </DialogContent>
+      </Dialog>
+
+      {/* Held bills */}
+      <Dialog open={heldOpen} onOpenChange={setHeldOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Held bills ({heldBills.length})</DialogTitle></DialogHeader>
+          {heldBills.length === 0 ? <p className="text-sm text-slate-500 py-6 text-center">No held bills. Tap "Hold" while a cart is open to park it for later.</p> :
+            <div className="space-y-2 max-h-96 overflow-y-auto">
+              {heldBills.map((b) => (
+                <button key={b.id} data-testid={`held-${b.id}`} onClick={() => resumeHeld(b)} className="w-full text-left rounded-xl border border-slate-200 p-3 hover:border-indigo-300 hover:bg-indigo-50/30 transition-colors">
+                  <div className="flex justify-between">
+                    <span className="font-medium">{b.party_name}</span>
+                    <span className="text-xs text-slate-500">{b.created_at?.slice(0,16).replace("T", " ")}</span>
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1">{b.items.length} items</div>
+                </button>
+              ))}
+            </div>
+          }
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
