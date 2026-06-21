@@ -823,9 +823,9 @@ class TestHeldBills:
         assert "id" in bill
         bid = bill["id"]
         # Listing
-        l = requests.get(f"{API}/held-bills", headers=admin["h"])
-        assert l.status_code == 200
-        ids = [b["id"] for b in l.json()]
+        lst = requests.get(f"{API}/held-bills", headers=admin["h"])
+        assert lst.status_code == 200
+        ids = [b["id"] for b in lst.json()]
         assert bid in ids
         # Delete
         d = requests.delete(f"{API}/held-bills/{bid}", headers=admin["h"])
@@ -839,9 +839,9 @@ class TestHeldBills:
         assert r.status_code == 200
         bid = r.json()["id"]
         # store should not see admin's held bill
-        l = requests.get(f"{API}/held-bills", headers=store["h"])
-        assert l.status_code == 200
-        assert bid not in [b["id"] for b in l.json()]
+        lst = requests.get(f"{API}/held-bills", headers=store["h"])
+        assert lst.status_code == 200
+        assert bid not in [b["id"] for b in lst.json()]
         # cleanup
         requests.delete(f"{API}/held-bills/{bid}", headers=admin["h"])
 
@@ -925,9 +925,9 @@ class TestMarketing:
         assert c["title"] == "TEST_CAMP_Diwali"
         assert c["sent_count"] == 0
         # list
-        l = requests.get(f"{API}/marketing/campaigns", headers=admin["h"])
-        assert l.status_code == 200
-        assert cid in [x["id"] for x in l.json()]
+        lst = requests.get(f"{API}/marketing/campaigns", headers=admin["h"])
+        assert lst.status_code == 200
+        assert cid in [x["id"] for x in lst.json()]
         # send
         s = requests.post(f"{API}/marketing/campaigns/{cid}/send?count=12", headers=admin["h"])
         assert s.status_code == 200
