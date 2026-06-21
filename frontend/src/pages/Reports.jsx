@@ -192,20 +192,33 @@ export default function Reports() {
             </div>
           )}
 
-          {section === "ca" && gstSummary && (
-            <div className="glass rounded-2xl p-5 mb-5 bg-gradient-to-br from-emerald-50/30 to-teal-50/20">
-              <div className="flex items-center gap-2 mb-3">
-                <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white"><TrendingUp size={14}/></div>
-                <h2 className="text-base font-semibold">GST snapshot</h2>
+          {section === "ca" && (
+            gstSummary ? (
+              <div className="glass rounded-2xl p-5 mb-5 bg-gradient-to-br from-emerald-50/30 to-teal-50/20">
+                <div className="flex items-center gap-2 mb-3">
+                  <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white"><TrendingUp size={14}/></div>
+                  <h2 className="text-base font-semibold">GST snapshot</h2>
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-4 text-sm">
+                  <div><div className="text-xs uppercase tracking-wider text-slate-500">Sales Taxable</div><div className="text-xl font-semibold mt-1 text-slate-900">{formatINR(gstSummary.sales.taxable)}</div><div className="text-[10px] text-slate-500">{gstSummary.sales.count} invoices</div></div>
+                  <div><div className="text-xs uppercase tracking-wider text-slate-500">Output GST</div><div className="text-xl font-semibold mt-1 text-emerald-700">{formatINR(gstSummary.sales.gst)}</div><div className="text-[10px] text-slate-500">CGST {formatINR(gstSummary.sales.cgst)} · SGST {formatINR(gstSummary.sales.sgst)}</div></div>
+                  <div><div className="text-xs uppercase tracking-wider text-slate-500">Purchase Taxable</div><div className="text-xl font-semibold mt-1 text-slate-900">{formatINR(gstSummary.purchases.taxable)}</div><div className="text-[10px] text-slate-500">{gstSummary.purchases.count} invoices</div></div>
+                  <div><div className="text-xs uppercase tracking-wider text-slate-500">Input GST</div><div className="text-xl font-semibold mt-1 text-sky-700">{formatINR(gstSummary.purchases.gst)}</div></div>
+                  <div><div className="text-xs uppercase tracking-wider text-slate-500">Net GST Payable</div><div className={`text-xl font-semibold mt-1 ${gstSummary.net_gst_payable >= 0 ? "text-rose-700" : "text-emerald-700"}`}>{formatINR(gstSummary.net_gst_payable)}</div></div>
+                </div>
               </div>
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-4 text-sm">
-                <div><div className="text-xs uppercase tracking-wider text-slate-500">Sales Taxable</div><div className="text-xl font-semibold mt-1 text-slate-900">{formatINR(gstSummary.sales.taxable)}</div><div className="text-[10px] text-slate-500">{gstSummary.sales.count} invoices</div></div>
-                <div><div className="text-xs uppercase tracking-wider text-slate-500">Output GST</div><div className="text-xl font-semibold mt-1 text-emerald-700">{formatINR(gstSummary.sales.gst)}</div><div className="text-[10px] text-slate-500">CGST {formatINR(gstSummary.sales.cgst)} · SGST {formatINR(gstSummary.sales.sgst)}</div></div>
-                <div><div className="text-xs uppercase tracking-wider text-slate-500">Purchase Taxable</div><div className="text-xl font-semibold mt-1 text-slate-900">{formatINR(gstSummary.purchases.taxable)}</div><div className="text-[10px] text-slate-500">{gstSummary.purchases.count} invoices</div></div>
-                <div><div className="text-xs uppercase tracking-wider text-slate-500">Input GST</div><div className="text-xl font-semibold mt-1 text-sky-700">{formatINR(gstSummary.purchases.gst)}</div></div>
-                <div><div className="text-xs uppercase tracking-wider text-slate-500">Net GST Payable</div><div className={`text-xl font-semibold mt-1 ${gstSummary.net_gst_payable >= 0 ? "text-rose-700" : "text-emerald-700"}`}>{formatINR(gstSummary.net_gst_payable)}</div></div>
+            ) : (
+              <div className="glass rounded-2xl p-5 mb-5">
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+                  {[...Array(5)].map((_, i) => (
+                    <div key={i}>
+                      <div className="h-3 w-20 bg-slate-200 rounded animate-pulse mb-2"/>
+                      <div className="h-6 w-24 bg-slate-200 rounded animate-pulse"/>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
+            )
           )}
 
           {pl && tab === "sales" && (
